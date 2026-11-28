@@ -435,9 +435,11 @@ function scheduleCloudSaveRetry(){
  clearTimeout(cloudSaveTimer);
  cloudSaveTimer=setTimeout(()=>{if(!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict)scheduleCloudSave({retry:true})},450);
 }
+let cloudConflictView=0;
 async function showCloudConflictPanel(){
  const panel=document.getElementById("cloud-conflict-panel");
  if(!panel)return;
+ const view=++cloudConflictView;
  const localEl=document.getElementById("cloud-conflict-local");
  const remoteEl=document.getElementById("cloud-conflict-remote");
  const msg=document.getElementById("cloud-conflict-message");
@@ -451,7 +453,7 @@ async function showCloudConflictPanel(){
  const resolutions=document.getElementById("cloud-conflict-resolutions");
  panel.hidden=false;
  if(close)close.onclick=()=>{panel.hidden=true};
- let proposal=null,remoteRevision=null,localGeneration=null,remoteState=null;
+ let proposal=null;
  let consultation=0,saving=false;
  async function loadRemote(){
   if(saving)return;
@@ -468,14 +470,20 @@ async function showCloudConflictPanel(){
    if(msg)msg.textContent="Entre com o usuário responsável para consultar este rascunho.";
    return;
   }
-  localGeneration=SIASH_CLOUD.editGeneration;
+  const localGeneration=SIASH_CLOUD.editGeneration;
+  const sameView=()=>view===cloudConflictView&&request===consultation&&user===SESSION.user;
+  const isCurrent=()=>sameView()&&SIASH_CLOUD.editGeneration===localGeneration&&cloudStatesEqual(pending,cloudPending());
   if(localEl)localEl.textContent=JSON.stringify(local,null,2);
   if(remoteEl)remoteEl.textContent="Consultando servidor...";
   try{
    const remote=await cloudJson("/api/state");
-   if(request!==consultation||user!==SESSION.user)return;
+   if(!sameView())return;
    if(!remote.exists||!remote.payload?.state||!Number.isSafeInteger(remote.revision)||remote.revision<1)throw Error("Estado ou revisão inválidos");
-   remoteRevision=remote.revision;remoteState=remote.payload.state;
+   if(!isCurrent()){
+    if(msg)msg.textContent="O rascunho mudou. Consulte novamente a versão atual do servidor.";
+    return;
+   }
+   const remoteRevision=remote.revision,remoteState=remote.payload.state;
    if(remoteEl)remoteEl.textContent=JSON.stringify(remoteState,null,2);
    if(!cloudBaseSnapshot||cloudBaseUser!==SESSION.user){
     if(pending?.user===SESSION.user&&cloudStatesEqual(pending,cloudPending())&&SIASH_CLOUD.editGeneration===localGeneration&&cloudStatesEqual(local,remoteState)&&cloudStatesEqual(S,remoteState)){
@@ -488,7 +496,6 @@ async function showCloudConflictPanel(){
     if(!pending||!resolutions||!confirm)return;
     const recovery=cloudLegacyRecovery(local,remoteState);
     const decisions=new Map();
-    const isCurrent=()=>request===consultation&&user===SESSION.user&&SIASH_CLOUD.editGeneration===localGeneration&&cloudStatesEqual(pending,cloudPending());
     const unresolved=()=>recovery.items.some(item=>item.status!=="somente servidor"&&!decisions.has(item));
     const ready=()=>{confirm.disabled=saving||!isCurrent()||(unresolved()&&![...decisions.values()].includes("local"));};
     for(const item of recovery.items){
@@ -509,10 +516,15 @@ async function showCloudConflictPanel(){
     async function loadRemoteAfterPartial(){
      saving=false;
      await loadRemote();
-     if(msg&&user===SESSION.user&&!panel.hidden)msg.textContent="Lançamentos selecionados confirmados. O rascunho original continua disponível para revisar as demais divergências.";
+     if(msg&&view===cloudConflictView&&user===SESSION.user&&!panel.hidden)msg.textContent="Lançamentos selecionados confirmados. O rascunho original continua disponível para revisar as demais divergências.";
     }
     confirm.onclick=async()=>{
-     if(saving||confirm.disabled||!isCurrent())return;
+     if(saving||confirm.disabled)return;
+     if(!isCurrent()){
+      ready();
+      if(msg&&sameView())msg.textContent="O rascunho mudou. Consulte novamente a versão atual do servidor.";
+      return;
+     }
      saving=true;ready();
      try{
       const partial=unresolved();
@@ -534,6 +546,7 @@ async function showCloudConflictPanel(){
       }
       if(!isCurrent())throw Error("O rascunho mudou durante a conciliação");
       if(partial){
+       SIASH_CLOUD.revision=confirmed.revision;
        await loadRemoteAfterPartial();
        return;
       }
@@ -556,7 +569,7 @@ async function showCloudConflictPanel(){
    if(!resolutions||!confirm){if(msg)msg.textContent="Interface de resolução indisponível. Rascunho preservado.";return}
    const choices=new Map();
    function setReady(){
-    confirm.disabled=proposal.conflicts.some(c=>!choices.has(c.path))||SIASH_CLOUD.editGeneration!==localGeneration;
+    confirm.disabled=proposal.conflicts.some(c=>!choices.has(c.path))||!isCurrent();
    }
    for(const c of proposal.conflicts){
     const wrap=document.createElement("div");
@@ -570,7 +583,12 @@ async function showCloudConflictPanel(){
    if(msg)msg.textContent=proposal.conflicts.length?"Existem "+proposal.conflicts.length+" divergências. Escolha cada resolução antes de salvar.":"Alterações independentes identificadas. Confira as duas versões antes de confirmar.";
    setReady();
    confirm.onclick=async()=>{
-    if(!proposal||SIASH_CLOUD.editGeneration!==localGeneration||confirm.disabled)return;
+    if(!proposal||confirm.disabled)return;
+    if(!isCurrent()){
+     setReady();
+     if(msg&&sameView())msg.textContent="O rascunho mudou. Consulte novamente a versão atual do servidor.";
+     return;
+    }
     confirm.disabled=true;
     // Aplicar escolhas exclusivamente sobre a proposta calculada; não alterar S até commit confirmado.
     const merged=JSON.parse(JSON.stringify(proposal.state));
@@ -608,7 +626,7 @@ async function showCloudConflictPanel(){
     }
    };
   }catch(e){
-   if(request!==consultation||user!==SESSION.user)return;
+   if(!sameView())return;
    if(remoteEl)remoteEl.textContent="Consulta indisponível: "+e.message;
    if(msg)msg.textContent="Sem conexão ou revisão válida. Rascunho preservado; reenvio bloqueado.";
   }
