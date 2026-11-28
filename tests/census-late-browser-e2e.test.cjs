@@ -118,10 +118,17 @@ test("Chromium: recupera lançamento legado individual sem substituir o censo ce
   await page.route("**/api/state",async route=>{
    if(route.request().method()!=="PUT")return route.continue();
    puts++;
+   if(puts===1)return route.abort("timedout");
    const response=await route.fetch();
    assert.equal(response.status(),200);
    await route.abort();
   });
+  await confirm.click();
+  await page.waitForFunction(()=>document.querySelector("#cloud-conflict-message").textContent.includes("Conciliação não confirmada"),null,{timeout:10000});
+  assert.equal(await page.evaluate(()=>cloudPending().user),user);
+  assert.equal(Number((await db.query(stateQuery)).rows[0].revision),Number(before.revision));
+  await page.locator("#cloud-conflict-refresh").click();
+  await record.locator("select").selectOption("local");
   await confirm.click();
   await page.waitForFunction(()=>document.querySelector("#cloud-conflict-message").textContent.includes("Conciliação não confirmada"),null,{timeout:10000});
   assert.equal(await page.evaluate(()=>cloudPending().user),user);
@@ -135,7 +142,7 @@ test("Chromium: recupera lançamento legado individual sem substituir o censo ce
   await confirm.click();
   await page.waitForFunction(()=>document.querySelector("#cloud-conflict-panel").hidden,null,{timeout:10000})
    .catch(async error=>{throw Error(await page.locator("#cloud-conflict-message").innerText(),{cause:error});});
-  assert.equal(puts,1);
+  assert.equal(puts,2);
   const saved=(await db.query(stateQuery)).rows[0];
   assert.equal(Number(saved.revision),Number(before.revision)+1);
   assert.equal(saved.payload.state.daily.find(row=>row.date===centralDate).internados,9);
@@ -193,9 +200,16 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
    recordedAt:new Date(midnight.getTime()+(i<7?-3600000:3600000)).toISOString()
   }));
   assert.equal(admissions.filter(event=>new Date(event.recordedAt)<midnight).length,7);
-  initial.movements=admissions;
-  initial.beds=initial.beds.map((bed,i)=>i<9?{...bed,status:"Ocupado",rn:admissions[i].rn}:bed);
-  initial.daily=[{date:zeroDate,internados:0,admissoes:0},{date:reference,internados:7,admissoes:7},{date:capacityDate,internados:11,admissoes:2}];
+  const internalTransfer={id:"synthetic-internal-transfer",type:"Transferência interna",origin:1,target:10,
+   rn:admissions[0].rn,recordedAt:new Date(midnight.getTime()+7200000).toISOString()};
+  initial.movements=[...admissions,internalTransfer];
+  initial.beds=initial.beds.map((bed,i)=>{
+   const occupant=i===9?admissions[0]:i>0?admissions[i]:null;
+   return occupant?{...bed,status:"Ocupado",rn:occupant.rn}:bed;
+  });
+  const currentDate=new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Sao_Paulo"}).format(new Date());
+  initial.daily=[{date:zeroDate,internados:0,admissoes:0},{date:reference,internados:7,admissoes:7},
+   {date:capacityDate,internados:11,admissoes:2},{date:currentDate,internados:9,admissoes:0}];
   const stateQuery="SELECT payload,revision FROM siash_state WHERE id=1";
   const seeded=await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload RETURNING revision",[{state:initial}]);
   const revision=Number(seeded.rows[0].revision);
@@ -215,6 +229,10 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
   await page.locator("#census-close").click();
   assert.ok(messages.some(message=>message.includes("capacidade de leitos")));
   assert.equal(Number((await db.query(stateQuery)).rows[0].revision),revision);
+  await selectDate(page,currentDate);
+  await page.locator("#census-close").click();
+  assert.ok(messages.some(message=>message.includes("datas encerradas")));
+  assert.equal(Number((await db.query(stateQuery)).rows[0].revision),revision);
   await selectDate(page,reference);
   assert.equal(await page.locator("#d-internados").inputValue(),"7");
   assert.equal(await page.locator("#census-beds-occupied").innerText(),"9");
@@ -232,7 +250,7 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
   assert.equal(historical.censusConference.registeredBy,nurse);
   assert.equal(historical.censusConference.bedOccupancyAtRegistration,9);
   assert.ok(Date.parse(historical.censusConference.registeredAt)>=start);
-  assert.deepEqual(persisted.payload.state.movements,admissions);
+  assert.deepEqual(persisted.payload.state.movements,[...admissions,internalTransfer]);
   await page.reload({waitUntil:"domcontentloaded"});
   await showDaily(page,nurse,await authenticate(nurse));
   await selectDate(page,reference);
@@ -244,7 +262,11 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
   await selectDate(second,reference);
   assert.equal(await second.locator("#d-internados").inputValue(),"7");
   assert.equal(await second.locator("#census-beds-occupied").innerText(),"9");
-  assert.equal(await second.evaluate(()=>monthStats("2020-04").rows.filter(row=>row.date==="2020-04-12").reduce((total,row)=>total+row.internados,0)),7);
+  assert.deepEqual(await second.evaluate(()=>{const {pd,adm,transf}=monthStats("2020-04");return {pd,adm,transf};}),{pd:7,adm:9,transf:0});
+  await page.locator("#census-closer").fill("Enfermeiro sintético");
+  await page.locator("#census-close").click();
+  assert.ok(messages.some(message=>message.includes("Censo já confirmado")));
+  assert.equal(Number((await db.query(stateQuery)).rows[0].revision),revision+1);
   await selectDate(page,zeroDate);
   assert.equal(await page.locator("#d-internados").inputValue(),"0");
   await page.locator("#census-closer").fill("Enfermeiro sintético");
@@ -258,7 +280,8 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
    const users=[nurse,reader,"census_third_"+Date.now(),"census_fourth_"+Date.now()];
    for(const user of users.slice(2))await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'operational')",[user,await bcrypt.hash(password,4)]);
    const authorize=(token)=>({authorization:"Bearer "+token,"content-type":"application/json"});
-   const expired=await fetch(url+"/api/state",{headers:authorize("invalid-session")});
+   const token=require("jsonwebtoken").sign({u:nurse,role:"operational"},"siash-historical-census-browser-secret",{expiresIn:-1});
+   const expired=await fetch(url+"/api/state",{headers:authorize(token)});
    assert.equal(expired.status,401);
    const ownDate="2020-05-01",secondDate="2020-05-02";
    let context,tab;
