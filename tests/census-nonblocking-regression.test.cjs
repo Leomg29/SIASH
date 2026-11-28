@@ -179,3 +179,23 @@ test("legacy recovery starts with remote rows and offers only valid local-only d
  const duplicate=recovery({daily:[local.daily[0],local.daily[0]]},remote);
  assert.equal(duplicate.items.some(item=>item.row),false);
 });
+
+test("draft storage fails closed on unreadable, truncated, foreign and quota failures",()=>{
+ const vm=require("node:vm");
+ const code=mergeSource.slice(mergeSource.indexOf("const SIASH_PENDING_KEY="),mergeSource.indexOf("// PR #102:"));
+ const original=JSON.stringify({user:"night",state:{daily:[{date,internados:7}]}});
+ for(const scenario of ["unreadable","truncated","foreign","quota","remove"]){
+  let raw=scenario==="truncated"?"{":scenario==="foreign"?JSON.stringify({user:"day",state:{}}):original;
+  const before=raw;
+  const ctx={SESSION:{user:"night"},SIASH_CLOUD:{revision:1},cloudBaseUser:null,cloudBaseSnapshot:null,STORE:"store",S:{daily:[]},updateCloudBadge(){},localStorage:{
+   getItem(){if(scenario==="unreadable")throw Error("storage unavailable");return raw},
+   setItem(){throw Error("QuotaExceededError")},
+   removeItem(){throw Error("remove failed")}
+  }};
+  vm.createContext(ctx);
+  vm.runInContext(code,ctx);
+  if(scenario==="remove")assert.equal(vm.runInContext("clearCloudDraft()",ctx),false);
+  else assert.equal(vm.runInContext('preserveCloudDraft("pending")',ctx),false);
+  assert.equal(raw,before,scenario);
+ }
+});
