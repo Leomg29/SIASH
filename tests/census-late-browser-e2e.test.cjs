@@ -32,7 +32,12 @@ test("Chromium: enfermeiro solicita, preserva formulário em 409, supervisor ind
    return page;
   }
   const nursePage=await open(nurse,"operational",nurseToken);
-  await assert.equal(await nursePage.locator("#census-late-open").isVisible(),true);
+  assert.equal(await nursePage.locator("#census-late-open").isVisible(),false);
+  assert.equal(await nursePage.locator("#census-close").isVisible(),true);
+  assert.equal(await nursePage.locator("#census-close").isEnabled(),true);
+  assert.equal(await nursePage.locator("#d-internados").isEnabled(),true);
+  // Exercise retained historical controls in the isolated fixture only; production keeps them hidden.
+  await nursePage.evaluate(()=>document.querySelector("#census-late-section").classList.remove("hidden"));
   await nursePage.locator("#census-late-open").click();
   await nursePage.locator("#census-late-date").fill(referenceDate);
   await nursePage.locator("#census-late-count").fill("4");
@@ -52,7 +57,8 @@ test("Chromium: enfermeiro solicita, preserva formulário em 409, supervisor ind
   await nursePage.waitForFunction(()=>document.querySelector("#census-late-requests")?.textContent?.includes("Autoaprovação proibida"),null,{timeout:10000});
   assert.equal(await nursePage.locator("#census-late-requests button").filter({hasText:"Analisar solicitação"}).count(),0);
   const supervisorPage=await open(supervisor,"owner",superToken);
-  await supervisorPage.evaluate(()=>lateCensusLoadRequests());
+  assert.equal(await supervisorPage.locator("#census-late-section").isVisible(),false);
+  await supervisorPage.evaluate(()=>{document.querySelector("#census-late-section").classList.remove("hidden");return lateCensusLoadRequests()});
   await supervisorPage.locator("#census-late-requests button").filter({hasText:"Analisar solicitação"}).first().click();
   await supervisorPage.locator("#census-late-review-reason").fill("Evidências verificadas por supervisor independente");
   await supervisorPage.locator("#census-late-approve").click();
@@ -61,4 +67,283 @@ test("Chromium: enfermeiro solicita, preserva formulário em 409, supervisor ind
   const events=await db.query("SELECT event_type FROM siash_census_late_events WHERE protocol=$1 ORDER BY id",[protocol]);
   assert.equal(events.rows.at(-1).event_type,"regularizacao_aprovada");
  }finally{await browser?.close();child.kill("SIGTERM");await db.end()}
+});
+
+test("Chromium: recupera lançamento legado individual sem substituir o censo central",{skip:!isolated,timeout:120000},async()=>{
+ const {Pool}=require("pg"),{chromium}=require("playwright"),bcrypt=require("bcryptjs");
+ assert.equal(new URL(process.env.DATABASE_URL).hostname,"127.0.0.1");
+ assert.equal(new URL(process.env.DATABASE_URL).pathname,"/siash_ci");
+ const db=new Pool({connectionString:process.env.DATABASE_URL,ssl:false});
+ const port=18794,url="http://127.0.0.1:"+port;
+ const child=spawn(process.execPath,["server.js"],{env:{...process.env,PORT:String(port),PGSSLMODE:"disable",JWT_SECRET:"siash-legacy-draft-browser-secret-32"},stdio:["ignore","pipe","pipe"]});
+ let browser;
+ let output="";child.stdout.on("data",d=>output+=d);child.stderr.on("data",d=>output+=d);
+ try{
+  for(let attempt=0;attempt<150;attempt++){
+   try{if((await fetch(url+"/api/health")).ok)break}catch{}
+   if(child.exitCode!==null||attempt===149)throw Error(output);
+   await delay(100);
+  }
+  const user="legacy_draft_"+Date.now(),password="LegacyBrowser!2026";
+  await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'operational')",[user,await bcrypt.hash(password,4)]);
+  const login=await fetch(url+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:user,password})});
+  assert.equal(login.status,200);const {token}=await login.json();
+  const stateQuery="SELECT payload,revision FROM siash_state WHERE id=1";
+  let before=(await db.query(stateQuery)).rows[0];
+  if(!before){
+   const initialized=await fetch(url+"/api/state/init",{method:"PUT",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify({payload:{state:{daily:[]}}})});
+   assert.ok(initialized.ok);
+   before=(await db.query(stateQuery)).rows[0];
+  }
+  const centralDate="2020-01-26",localDate="2020-01-25";
+  // Seed only synthetic data in the workflow's disposable database.
+  const central={...before.payload.state,daily:[...before.payload.state.daily.filter(row=>row.date!==centralDate&&row.date!==localDate),{date:centralDate,internados:9}]};
+  await db.query("UPDATE siash_state SET payload=$1 WHERE id=1",[{...before.payload,state:central}]);
+  const local={...central,reviewOnly:{note:"Divergência sintética sem identidade"},daily:[...central.daily.filter(row=>row.date!==centralDate),{date:localDate,internados:7}]};
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage();
+  await page.route("**/api/docs/**",route=>route.abort());
+  await page.goto(url,{waitUntil:"domcontentloaded"});
+  await page.evaluate(async({user,token,local})=>{
+   SESSION={authenticated:true,user,role:"operational"};
+   SIASH_CLOUD.token=token;
+   localStorage.setItem(SIASH_PENDING_KEY,JSON.stringify({user,state:local}));
+   await cloudLoadAfterLogin();
+  },{user,token,local});
+  const confirm=page.locator("#cloud-conflict-confirm");
+  const record=page.locator("#cloud-conflict-resolutions label").filter({hasText:localDate});
+  await record.locator("select").selectOption("local",{timeout:10000});
+  assert.equal(await confirm.isEnabled(),true);
+  let puts=0;
+  await page.route("**/api/state",async route=>{
+   if(route.request().method()!=="PUT")return route.continue();
+   puts++;
+   if(puts===1)return route.abort("timedout");
+   const response=await route.fetch();
+   assert.equal(response.status(),200);
+   await route.abort();
+  });
+  await confirm.click();
+  await page.waitForFunction(()=>document.querySelector("#cloud-conflict-message").textContent.includes("Conciliação não confirmada"),null,{timeout:10000});
+  assert.equal(await page.evaluate(()=>cloudPending().user),user);
+  assert.equal(Number((await db.query(stateQuery)).rows[0].revision),Number(before.revision));
+  await page.locator("#cloud-conflict-refresh").click();
+  await record.locator("select").selectOption("local");
+  await confirm.click();
+  await page.waitForFunction(()=>document.querySelector("#cloud-conflict-message").textContent.includes("Conciliação não confirmada"),null,{timeout:10000});
+  assert.equal(await page.evaluate(()=>cloudPending().user),user);
+  assert.equal(Number((await db.query(stateQuery)).rows[0].revision),Number(before.revision)+1);
+  await page.locator("#cloud-conflict-refresh").click();
+  const pendingReview=page.locator("#cloud-conflict-resolutions label").filter({hasText:"reviewOnly"}).locator("select");
+  await pendingReview.waitFor();
+  assert.equal(await confirm.isEnabled(),false);
+  assert.equal(await page.evaluate(()=>cloudPending().state.reviewOnly.note),"Divergência sintética sem identidade");
+  await pendingReview.selectOption("server");
+  await confirm.click();
+  await page.waitForFunction(()=>document.querySelector("#cloud-conflict-panel").hidden,null,{timeout:10000})
+   .catch(async error=>{throw Error(await page.locator("#cloud-conflict-message").innerText(),{cause:error});});
+  assert.equal(puts,2);
+  const saved=(await db.query(stateQuery)).rows[0];
+  assert.equal(Number(saved.revision),Number(before.revision)+1);
+  assert.equal(saved.payload.state.daily.find(row=>row.date===centralDate).internados,9);
+  assert.equal(saved.payload.state.daily.find(row=>row.date===localDate).internados,7);
+  assert.equal(await page.evaluate(()=>cloudPending()),null);
+  const audit=await db.query("SELECT payload,reason FROM siash_state_history WHERE saved_by=$1 AND reason LIKE $2",[user,'%"legacy-daily-recovery"%']);
+  assert.equal(audit.rows.length,1);
+  assert.deepEqual(JSON.parse(audit.rows[0].reason),{action:"legacy-daily-recovery",baseRevision:Number(before.revision),recoveredDates:[localDate]});
+  assert.deepEqual(audit.rows[0].payload.state,central);
+  const rejected=await fetch(url+"/api/state",{method:"PUT",headers:{authorization:"Bearer "+token,"content-type":"application/json"},
+   body:JSON.stringify({payload:{...saved.payload,state:{...saved.payload.state,daily:[{date:localDate,internados:3}]}},base_revision:Number(saved.revision),recovery:"legacy-daily"})});
+  assert.equal(rejected.status,422);
+  assert.equal((await rejected.json()).error,"LEGACY_DRAFT_RECOVERY_INVALID");
+  assert.deepEqual((await db.query(stateQuery)).rows[0],saved);
+ }finally{
+  await browser?.close();
+  if(child.exitCode===null){const exited=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await exited;}
+  await db.end();
+ }
+});
+
+test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leitos ocupados",{skip:!isolated,timeout:120000},async(t)=>{
+ assert.equal(process.env.DATABASE_URL,"postgres://siash_ci:siash_ci@127.0.0.1:5432/siash_ci");
+ const {Pool}=require("pg"),{chromium}=require("playwright"),bcrypt=require("bcryptjs");
+ const db=new Pool({connectionString:process.env.DATABASE_URL,ssl:false});
+ const port=18794,url="http://127.0.0.1:"+port;
+ const child=spawn(process.execPath,["server.js"],{env:{...process.env,PORT:String(port),PGSSLMODE:"disable",JWT_SECRET:"siash-historical-census-browser-secret"},stdio:["ignore","pipe","pipe"]});
+ let output="",browser;
+ child.stdout.on("data",chunk=>output+=chunk);
+ child.stderr.on("data",chunk=>output+=chunk);
+ try{
+  for(let i=0;i<150;i++){
+   try{if((await fetch(url+"/api/health")).ok)break}catch{}
+   if(child.exitCode!==null||i===149)throw Error(output);
+   await delay(100);
+  }
+  const password="CensusSynthetic!2026",nurse="census_n_"+Date.now(),reader="census_r_"+Date.now();
+  for(const user of [nurse,reader])await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'operational')",[user,await bcrypt.hash(password,4)]);
+  async function authenticate(user){
+   const response=await fetch(url+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:user,password})});
+   assert.equal(response.status,200);
+   return (await response.json()).token;
+  }
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage();
+  const messages=[];
+  page.on("dialog",dialog=>{messages.push(dialog.message());return dialog.accept();});
+  await page.route("**/api/docs/**",route=>route.abort());
+  await page.goto(url,{waitUntil:"domcontentloaded"});
+  const reference="2020-04-12",zeroDate="2020-04-11",capacityDate="2020-04-13";
+  const midnight=new Date("2020-04-13T03:00:00Z");
+  const initial=await page.evaluate(()=>S);
+  const admissions=Array.from({length:9},(_,i)=>({
+   id:"synthetic-admission-"+i,rn:"SYN-"+i,bed:i+1,type:"Admissão",
+   recordedAt:new Date(midnight.getTime()+(i<7?-3600000:3600000)).toISOString()
+  }));
+  assert.equal(admissions.filter(event=>new Date(event.recordedAt)<midnight).length,7);
+  const internalTransfer={id:"synthetic-internal-transfer",type:"Transferência interna",origin:1,target:10,
+   rn:admissions[0].rn,recordedAt:new Date(midnight.getTime()+7200000).toISOString()};
+  initial.movements=[...admissions,internalTransfer];
+  initial.beds=initial.beds.map((bed,i)=>{
+   const occupant=i===9?admissions[0]:i>0?admissions[i]:null;
+   return occupant?{...bed,status:"Ocupado",rn:occupant.rn}:bed;
+  });
+  const currentDate=new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Sao_Paulo"}).format(new Date());
+  initial.daily=[{date:zeroDate,internados:0,admissoes:0},{date:reference,internados:7,admissoes:7},
+   {date:capacityDate,internados:11,admissoes:2},{date:currentDate,internados:9,admissoes:0}];
+  const stateQuery="SELECT payload,revision FROM siash_state WHERE id=1";
+  const seeded=await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload RETURNING revision",[{state:initial}]);
+  const revision=Number(seeded.rows[0].revision);
+  async function showDaily(tab,user,token){
+   await tab.evaluate(async({user,token})=>{
+    SESSION={authenticated:true,user,role:"operational"};
+    SIASH_CLOUD.token=token;
+    await cloudLoadAfterLogin();
+    document.getElementById("app-view").classList.remove("hidden");
+    document.getElementById("view-lancamento").classList.remove("hidden");
+   },{user,token});
+  }
+  await showDaily(page,nurse,await authenticate(nurse));
+  const selectDate=async(tab,date)=>{await tab.locator("#d-date").fill(date);await tab.locator("#d-date").dispatchEvent("change");};
+  await selectDate(page,capacityDate);
+  await page.locator("#census-closer").fill("Enfermeiro sintético");
+  await page.locator("#census-close").click();
+  assert.ok(messages.some(message=>message.includes("capacidade de leitos")));
+  assert.equal(Number((await db.query(stateQuery)).rows[0].revision),revision);
+  await selectDate(page,currentDate);
+  await page.locator("#census-close").click();
+  assert.ok(messages.some(message=>message.includes("datas encerradas")));
+  assert.equal(Number((await db.query(stateQuery)).rows[0].revision),revision);
+  await selectDate(page,reference);
+  assert.equal(await page.locator("#d-internados").inputValue(),"7");
+  assert.equal(await page.locator("#census-beds-occupied").innerText(),"9");
+  assert.match(await page.locator("#census-closure-status").innerText(),/Sem conferência/);
+  const start=Date.now();
+  const save=page.waitForResponse(response=>response.url()===url+"/api/state"&&response.request().method()==="PUT");
+  await page.locator("#census-close").click();
+  const receipt=await save;assert.equal(receipt.status(),200,await receipt.text());
+  const persisted=(await db.query(stateQuery)).rows[0];
+  const historical=persisted.payload.state.daily.find(row=>row.date===reference);
+  assert.equal(Number(persisted.revision),revision+1);
+  assert.equal(historical.internados,7);
+  assert.equal(historical.censusConference.count,7);
+  assert.equal(historical.censusConference.referenceDate,reference);
+  assert.equal(historical.censusConference.registeredBy,nurse);
+  assert.equal(historical.censusConference.bedOccupancyAtRegistration,9);
+  assert.ok(Date.parse(historical.censusConference.registeredAt)>=start);
+  assert.deepEqual(persisted.payload.state.movements,[...admissions,internalTransfer]);
+  await page.reload({waitUntil:"domcontentloaded"});
+  await showDaily(page,nurse,await authenticate(nurse));
+  await selectDate(page,reference);
+  assert.match(await page.locator("#census-closure-status").innerText(),/7 RN/);
+  const second=await browser.newPage();
+  await second.route("**/api/docs/**",route=>route.abort());
+  await second.goto(url,{waitUntil:"domcontentloaded"});
+  await showDaily(second,reader,await authenticate(reader));
+  await selectDate(second,reference);
+  assert.equal(await second.locator("#d-internados").inputValue(),"7");
+  assert.equal(await second.locator("#census-beds-occupied").innerText(),"9");
+  assert.deepEqual(await second.evaluate(()=>{const {pd,adm,transf}=monthStats("2020-04");return {pd,adm,transf};}),{pd:7,adm:9,transf:0});
+  await page.locator("#census-closer").fill("Enfermeiro sintético");
+  await page.locator("#census-close").click();
+  assert.ok(messages.some(message=>message.includes("Censo já confirmado")));
+  assert.equal(Number((await db.query(stateQuery)).rows[0].revision),revision+1);
+  await selectDate(page,zeroDate);
+  assert.equal(await page.locator("#d-internados").inputValue(),"0");
+  await page.locator("#census-closer").fill("Enfermeiro sintético");
+  const zeroSave=page.waitForResponse(response=>response.url()===url+"/api/state"&&response.request().method()==="PUT");
+  await page.locator("#census-close").click();
+  assert.equal((await zeroSave).status(),200);
+  assert.equal((await db.query(stateQuery)).rows[0].payload.state.daily.find(row=>row.date===zeroDate).censusConference.count,0);
+  await t.test("quatro plantões sequenciais, rascunho por usuário e reinício do Chromium",async()=>{
+   const fs=require("node:fs/promises");
+   const profile=await fs.mkdtemp(require("node:path").join(require("node:os").tmpdir(),"siash-handoff-"));
+   const users=[nurse,reader,"census_third_"+Date.now(),"census_fourth_"+Date.now()];
+   for(const user of users.slice(2))await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'operational')",[user,await bcrypt.hash(password,4)]);
+   const authorize=(token)=>({authorization:"Bearer "+token,"content-type":"application/json"});
+   const token=require("jsonwebtoken").sign({u:nurse,role:"operational"},"siash-historical-census-browser-secret",{expiresIn:-1});
+   const expired=await fetch(url+"/api/state",{headers:authorize(token)});
+   assert.equal(expired.status,401);
+   const ownDate="2020-05-01",secondDate="2020-05-02";
+   let context,tab;
+   async function launch(){
+    context=await chromium.launchPersistentContext(profile,{headless:true});
+    await context.route("**/api/docs/**",route=>route.abort());
+    tab=context.pages()[0];
+    tab.on("dialog",dialog=>dialog.accept());
+    await tab.goto(url,{waitUntil:"domcontentloaded"});
+   }
+   async function login(user){
+    await tab.locator("#login-user").fill(user);
+    await tab.locator("#login-pass").fill(password);
+    await tab.locator("#login-btn").click();
+    await tab.waitForFunction(()=>!document.getElementById("app-view").classList.contains("hidden"));
+    assert.equal(await tab.locator("#logged-user").textContent(),user);
+   }
+   async function logout(){
+    await tab.locator("#logout-btn").click();
+    await tab.waitForFunction(()=>!document.getElementById("login-view").classList.contains("hidden"));
+   }
+   try{
+    await launch();
+    await login(users[0]);
+    await tab.evaluate(({user,date})=>{
+     S.daily.push({date,internados:2,admissoes:0});
+     localStorage.setItem(SIASH_PENDING_KEY,JSON.stringify({user,state:S}));
+     SIASH_CLOUD.conflict=true;
+    },{user:users[0],date:ownDate});
+    await logout();
+    await login(users[1]);
+    assert.equal(await tab.evaluate(date=>S.daily.some(row=>row.date===date),ownDate),false);
+    assert.equal(await tab.evaluate(()=>cloudPending()),null);
+    const independent=tab.waitForResponse(response=>response.url()===url+"/api/state"&&response.request().method()==="PUT");
+    await tab.evaluate(date=>{S.daily.push({date,internados:3,admissoes:0});save();},secondDate);
+    assert.equal((await independent).status(),200);
+    await tab.waitForFunction(()=>!SIASH_CLOUD.syncing&&cloudPending()===null);
+    await logout();
+    for(const user of users.slice(2)){
+     await login(user);
+     assert.equal(await tab.evaluate(date=>S.daily.some(row=>row.date===date),ownDate),false);
+     assert.equal(await tab.evaluate(()=>cloudPending()),null);
+     await logout();
+    }
+    await context.close();context=null;
+    await launch();
+    await login(users[0]);
+    const choice=tab.locator("#cloud-conflict-resolutions label").filter({hasText:ownDate}).locator("select");
+    await choice.selectOption("local");
+    await tab.locator("#cloud-conflict-confirm").click();
+    await tab.waitForFunction(()=>document.getElementById("cloud-conflict-panel").hidden);
+    const recovered=(await db.query(stateQuery)).rows[0].payload.state.daily;
+    assert.equal(recovered.find(row=>row.date===ownDate).internados,2);
+    assert.equal(recovered.find(row=>row.date===secondDate).internados,3);
+   }finally{
+    await context?.close();
+    await fs.rm(profile,{recursive:true,force:true});
+   }
+  });
+ }finally{
+  await browser?.close();
+  if(child.exitCode===null){const exited=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await exited;}
+  await db.end();
+ }
 });

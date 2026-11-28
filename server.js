@@ -10,7 +10,7 @@ const crypto=require("node:crypto");
 const docsGuard=require("./docs-governance-integrity.cjs");
 const os = require("os");
 const { execFile } = require("child_process");
-const { promisify } = require("util");
+const { promisify, isDeepStrictEqual } = require("util");
 const execFileAsync = promisify(execFile);
 
 const app = express();
@@ -454,6 +454,29 @@ app.put("/api/state",auth,async(req,res)=>{
     if(!cur.rows.length){await client.query("ROLLBACK");return res.status(409).json({error:"Estado central não encontrado. Recarregue os dados.",conflict:true});}
     const current=Number(cur.rows[0].revision);
     if(current!==base){await client.query("ROLLBACK");return res.status(409).json({error:"Outro profissional salvou alterações antes de você. Seus dados locais foram preservados; não atualize a página antes de exportar ou conferir seus lançamentos.",conflict:true,current_revision:current});}
+    let historyReason=req.body?.reason||"Antes de atualização do estado";
+    const legacyDailyRecovery=req.body?.recovery==="legacy-daily";
+    if(legacyDailyRecovery){
+      const {state:previous,...previousMetadata}=cur.rows[0].payload;
+      const {state:next,...nextMetadata}=payload;
+      const {daily:previousDaily,...previousModules}=previous||{};
+      const {daily:nextDaily,...nextModules}=next||{};
+      delete previousMetadata.savedAt;
+      delete nextMetadata.savedAt;
+      const added=Array.isArray(previousDaily)&&Array.isArray(nextDaily)?nextDaily.slice(previousDaily.length):[];
+      const existingDates=new Set((Array.isArray(previousDaily)?previousDaily:[]).map(row=>row?.date));
+      const valid=added.length&&isDeepStrictEqual(previousMetadata,nextMetadata)&&isDeepStrictEqual(previousModules,nextModules)&&
+        isDeepStrictEqual(previousDaily,nextDaily.slice(0,previousDaily.length))&&added.every(row=>{
+          if(!row||typeof row.date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(row.date)||existingDates.has(row.date)||
+             row.censusConference||row.censusConferenceHistory||!Number.isSafeInteger(row.internados)||row.internados<0||row.internados>10)return false;
+          const date=new Date(row.date+"T00:00:00Z");
+          if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==row.date)return false;
+          existingDates.add(row.date);
+          return true;
+        });
+      if(!valid){await client.query("ROLLBACK");return res.status(422).json({error:"LEGACY_DRAFT_RECOVERY_INVALID",message:"A recuperação só pode acrescentar lançamentos diários válidos e ainda ausentes na versão central."});}
+      historyReason=JSON.stringify({action:"legacy-daily-recovery",baseRevision:current,recoveredDates:added.map(row=>row.date)});
+    }
     const docsVerdict=docsGuard.validateDocsMutation(cur.rows[0].payload?.state?.docs||[],payload?.state?.docs||[]);
     if(!docsVerdict.ok){await client.query("ROLLBACK");return res.status(422).json({error:docsVerdict.code});}
     const {validateShiftMutation,stampShiftMutation}=require("./shift-care-integrity.cjs");
@@ -472,7 +495,7 @@ app.put("/api/state",auth,async(req,res)=>{
     const {validatePiccMutation,stampPiccEvents}=require("./picc-lifecycle-integrity.cjs");
     const piccAudit=validatePiccMutation(cur.rows[0].payload,payload);
     if(!piccAudit.ok){await client.query("ROLLBACK");return res.status(422).json({error:piccAudit.code,index:piccAudit.index,message:"Integridade PICC: histórico protegido; confira os registros antes de salvar."});}
-    const piccEventStamps=stampPiccEvents(cur.rows[0].payload,payload,req.user.u);
+    const piccEventStamps=legacyDailyRecovery?[]:stampPiccEvents(cur.rows[0].payload,payload,req.user.u);
     // Authoritative admission-specific timestamp, independent of PICC/SAE/bed edits.
     // A historical positive admission can never be erased by later setting the counter to zero.
     const oldDaily=cur.rows[0].payload?.state?.daily||[];
@@ -520,7 +543,7 @@ app.put("/api/state",auth,async(req,res)=>{
     for(const event of pipaAudit.events){
       await client.query("INSERT INTO siash_pipa_cancellation_audit(username,record_index,record_before,reason,state_revision) VALUES($1,$2,$3,$4,$5)",[req.user.u,event.index,event.before,event.reason,current+1]);
     }
-    await client.query("INSERT INTO siash_state_history(payload,saved_by,reason) VALUES($1,$2,$3)",[cur.rows[0].payload,req.user.u,req.body?.reason||"Antes de atualização do estado"]);
+    await client.query("INSERT INTO siash_state_history(payload,saved_by,reason) VALUES($1,$2,$3)",[cur.rows[0].payload,req.user.u,historyReason]);
     const updated=await client.query("UPDATE siash_state SET payload=$1,updated_at=NOW(),updated_by=$2,revision=revision+1 WHERE id=1 RETURNING revision,updated_at",[payload,req.user.u]);
     await client.query("COMMIT");
     return res.json({ok:true,census_conference_stamps:newDaily.filter(d=>d?.censusConference&&!oldDaily.find(o=>o?.date===d.date)?.censusConference).map(d=>({date:d.date,conference:d.censusConference})),shift_event_stamps:shiftEventStamps,picc_event_stamps:piccEventStamps,bed_event_stamps:Object.fromEntries(["bedMoves","profileHistory","movements"].map(key=>[key,(payload.state?.[key]||[]).slice((cur.rows[0].payload?.state?.[key]||[]).length).map((event,i)=>({index:i+(cur.rows[0].payload?.state?.[key]||[]).length,event}))])),revision:Number(updated.rows[0].revision),updated_at:updated.rows[0].updated_at,pipa_cancellations:pipaAudit.events.map(e=>({index:e.index,cancelledAt:payload.state.pipa[e.index].cancelledAt,cancelledBy:req.user.u,cancelReason:payload.state.pipa[e.index].cancelReason}))});
