@@ -14,7 +14,7 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: PGSSLMODE
-        value: disable
+        value: verify-full
       - key: OPENAI_API_KEY
         sync: false
       - key: OPENAI_MODEL

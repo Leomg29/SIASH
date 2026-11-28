@@ -15,14 +15,14 @@ const execFileAsync = promisify(execFile);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const DATABASE_URL = process.env.DATABASE_URL;
 const JWT_SECRET = process.env.JWT_SECRET;
-if (!DATABASE_URL) throw new Error("DATABASE_URL não configurada.");
 if (!JWT_SECRET || JWT_SECRET.length < 32) throw new Error("JWT_SECRET deve ter pelo menos 32 caracteres.");
 
-const pool = new Pool({
-  connectionString: DATABASE_URL,
-  ssl: process.env.PGSSLMODE === "disable" ? false : { rejectUnauthorized: false }
+const {postgresConfig}=require("./postgres-config.cjs");
+const pool=new Pool(postgresConfig());
+pool.on("error",()=>{
+  // pg removes the failed idle client. Do not log the client or its credentials.
+  console.warn("Conexão PostgreSQL ociosa encerrada; o pool poderá reconectar.");
 });
 
 app.use(express.json({ limit: "25mb" }));
@@ -226,8 +226,12 @@ async function audit(username,action,details=null){
 }
 
 app.get("/api/health", async (req,res)=>{
-  const users = await pool.query("SELECT COUNT(*)::int n FROM siash_users");
-  res.json({ok:true,configured:users.rows[0].n>0});
+  try{
+    const users=await pool.query({text:"SELECT EXISTS(SELECT 1 FROM siash_users) AS configured",query_timeout:3000});
+    return res.json({ok:true,configured:users.rows[0].configured});
+  }catch{
+    return res.status(503).json({ok:false});
+  }
 });
 
 app.post("/api/bootstrap", async(req,res)=>{
