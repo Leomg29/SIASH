@@ -68,3 +68,86 @@ test("Chromium: enfermeiro solicita, preserva formulário em 409, supervisor ind
   assert.equal(events.rows.at(-1).event_type,"regularizacao_aprovada");
  }finally{await browser?.close();child.kill("SIGTERM");await db.end()}
 });
+
+test("Chromium: recupera lançamento legado individual sem substituir o censo central",{skip:!isolated,timeout:120000},async()=>{
+ const {Pool}=require("pg"),{chromium}=require("playwright"),bcrypt=require("bcryptjs");
+ assert.equal(new URL(process.env.DATABASE_URL).hostname,"127.0.0.1");
+ assert.equal(new URL(process.env.DATABASE_URL).pathname,"/siash_ci");
+ const db=new Pool({connectionString:process.env.DATABASE_URL,ssl:false});
+ const port=18794,url="http://127.0.0.1:"+port;
+ const child=spawn(process.execPath,["server.js"],{env:{...process.env,PORT:String(port),PGSSLMODE:"disable",JWT_SECRET:"siash-legacy-draft-browser-secret-32"},stdio:["ignore","pipe","pipe"]});
+ let browser;
+ let output="";child.stdout.on("data",d=>output+=d);child.stderr.on("data",d=>output+=d);
+ try{
+  for(let attempt=0;attempt<150;attempt++){
+   try{if((await fetch(url+"/api/health")).ok)break}catch{}
+   if(child.exitCode!==null||attempt===149)throw Error(output);
+   await delay(100);
+  }
+  const user="legacy_draft_"+Date.now(),password="LegacyBrowser!2026";
+  await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'operational')",[user,await bcrypt.hash(password,4)]);
+  const login=await fetch(url+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:user,password})});
+  assert.equal(login.status,200);const {token}=await login.json();
+  const stateQuery="SELECT payload,revision FROM siash_state WHERE id=1";
+  let before=(await db.query(stateQuery)).rows[0];
+  if(!before){
+   const initialized=await fetch(url+"/api/state/init",{method:"PUT",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify({payload:{state:{daily:[]}}})});
+   assert.ok(initialized.ok);
+   before=(await db.query(stateQuery)).rows[0];
+  }
+  const centralDate="2020-01-26",localDate="2020-01-25";
+  // Seed only synthetic data in the workflow's disposable database.
+  const central={...before.payload.state,daily:[...before.payload.state.daily.filter(row=>row.date!==centralDate&&row.date!==localDate),{date:centralDate,internados:9}]};
+  await db.query("UPDATE siash_state SET payload=$1 WHERE id=1",[{...before.payload,state:central}]);
+  const local={...central,daily:[...central.daily.filter(row=>row.date!==centralDate),{date:localDate,internados:7}]};
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage();
+  await page.route("**/api/docs/**",route=>route.abort());
+  await page.goto(url,{waitUntil:"domcontentloaded"});
+  await page.evaluate(async({user,token,local})=>{
+   SESSION={authenticated:true,user,role:"operational"};
+   SIASH_CLOUD.token=token;
+   localStorage.setItem(SIASH_PENDING_KEY,JSON.stringify({user,state:local}));
+   await cloudLoadAfterLogin();
+  },{user,token,local});
+  const confirm=page.locator("#cloud-conflict-confirm");
+  const record=page.locator("#cloud-conflict-resolutions label").filter({hasText:localDate});
+  await record.locator("select").selectOption("local",{timeout:10000});
+  assert.equal(await confirm.isEnabled(),true);
+  let puts=0;
+  await page.route("**/api/state",async route=>{
+   if(route.request().method()!=="PUT")return route.continue();
+   puts++;
+   const response=await route.fetch();
+   assert.equal(response.status(),200);
+   await route.abort();
+  });
+  await confirm.click();
+  await page.waitForFunction(()=>document.querySelector("#cloud-conflict-message").textContent.includes("Conciliação não confirmada"),null,{timeout:10000});
+  assert.equal(await page.evaluate(()=>cloudPending().user),user);
+  assert.equal(Number((await db.query(stateQuery)).rows[0].revision),Number(before.revision)+1);
+  await page.locator("#cloud-conflict-refresh").click();
+  await confirm.click();
+  await page.waitForFunction(()=>document.querySelector("#cloud-conflict-panel").hidden,null,{timeout:10000})
+   .catch(async error=>{throw Error(await page.locator("#cloud-conflict-message").innerText(),{cause:error});});
+  assert.equal(puts,1);
+  const saved=(await db.query(stateQuery)).rows[0];
+  assert.equal(Number(saved.revision),Number(before.revision)+1);
+  assert.equal(saved.payload.state.daily.find(row=>row.date===centralDate).internados,9);
+  assert.equal(saved.payload.state.daily.find(row=>row.date===localDate).internados,7);
+  assert.equal(await page.evaluate(()=>cloudPending()),null);
+  const audit=await db.query("SELECT payload,reason FROM siash_state_history WHERE saved_by=$1 AND reason LIKE $2",[user,'%"legacy-daily-recovery"%']);
+  assert.equal(audit.rows.length,1);
+  assert.deepEqual(JSON.parse(audit.rows[0].reason),{action:"legacy-daily-recovery",baseRevision:Number(before.revision),recoveredDates:[localDate]});
+  assert.deepEqual(audit.rows[0].payload.state,central);
+  const rejected=await fetch(url+"/api/state",{method:"PUT",headers:{authorization:"Bearer "+token,"content-type":"application/json"},
+   body:JSON.stringify({payload:{...saved.payload,state:{...saved.payload.state,daily:[{date:localDate,internados:3}]}},base_revision:Number(saved.revision),recovery:"legacy-daily"})});
+  assert.equal(rejected.status,422);
+  assert.equal((await rejected.json()).error,"LEGACY_DRAFT_RECOVERY_INVALID");
+  assert.deepEqual((await db.query(stateQuery)).rows[0],saved);
+ }finally{
+  await browser?.close();
+  if(child.exitCode===null){const exited=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await exited;}
+  await db.end();
+ }
+});

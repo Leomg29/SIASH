@@ -158,3 +158,24 @@ test("legacy draft summary identifies changed records without exposing contents"
  assert.equal(ctx.cloudDraftDifferenceSummary(local,local).length,0);
  assert.equal(ctx.cloudDraftDifferenceSummary({beds:[{n:1},{n:1}]},{beds:[]})[0].records,null);
 });
+
+test("legacy recovery starts with remote rows and offers only valid local-only daily rows",()=>{
+ const vm=require("node:vm");
+ const source=mergeSource.slice(mergeSource.indexOf("function cloudStatesEqual("),mergeSource.indexOf("function cloudHeaders("));
+ const recovery=vm.runInNewContext(source+";cloudLegacyRecovery");
+ const local={daily:[
+  {date:"2026-11-25",internados:7},
+  {date:"2026-11-26",internados:0},
+  {date:"2026-11-27",internados:7,censusConference:{count:7}},
+  {date:"2026-11-31",internados:3}
+ ],beds:[{n:1,occupied:true}]};
+ const remote={daily:[{date:"2026-11-25",internados:9},{date:"2026-11-24",internados:8}],beds:[{n:1,occupied:false}]};
+ const original=JSON.stringify({local,remote});
+ const result=JSON.parse(JSON.stringify(recovery(local,remote)));
+ assert.deepEqual(result.state,remote);
+ assert.deepEqual(result.items.filter(item=>item.row).map(item=>item.row),[{date:"2026-11-26",internados:0}]);
+ assert.deepEqual(result.items.find(item=>item.id==="2026-11-25").fields,["internados"]);
+ assert.equal(JSON.stringify({local,remote}),original);
+ const duplicate=recovery({daily:[local.daily[0],local.daily[0]]},remote);
+ assert.equal(duplicate.items.some(item=>item.row),false);
+});
