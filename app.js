@@ -1225,7 +1225,7 @@ function renderComparison(){
  const data=months.map(m=>({m,...monthStats(m)})),label=x=>x.m.slice(5)+"/"+x.m.slice(2,4);
  const bars=(id,key,format=v=>String(v),minimum=1)=>{const max=Math.max(minimum,...data.map(x=>+x[key]||0));$(id).innerHTML=data.map(x=>`<div class="bar-item"><div class="bar-value">${format(+x[key]||0,x)}</div><div class="bar" style="height:${Math.max(2,(+x[key]||0)/max*100)}%"></div><div class="bar-label">${label(x)}</div></div>`).join("")};
  bars("comparison-occ","occ",v=>fmt(v,1)+"%",100);
- bars("comparison-los","los",(v,x)=>x.outs?fmt(v,1):"—",1);
+ bars("comparison-los","los",(v,x)=>x.los===null?"—":fmt(v,1),1);
  bars("comparison-pd","pd",v=>String(v),1);
  bars("comparison-hypothermia","hypothermia",v=>String(v),1);
  bars("comparison-hyperthermia","hyperthermia",v=>String(v),1);

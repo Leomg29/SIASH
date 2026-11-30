@@ -34,3 +34,29 @@ test('June historical occupancy reference',()=>{
  const c=stats(Array.from({length:30},(_,i)=>row(i+1,i<18?7:6,1)));
  assert.equal(c.pd,198);assert.equal(c.ld,300);assert.equal(c.occ,66);assert.equal(c.los,6.6);
 });
+
+test('comparison displays missing stay separately from a genuine zero',()=>{
+ const elements=new Map();
+ const $=id=>{
+  if(!elements.has(id))elements.set(id,{});
+  return elements.get(id);
+ };
+ const start=src.indexOf('function renderComparison()');
+ const end=src.indexOf('\nfunction addMonths(',start);
+ const comparison=src.slice(start,end);
+ const months={
+  '2026-04':{los:4,outs:2,days:1},
+  '2026-05':{los:null,outs:1,days:1},
+  '2026-06':{los:0,outs:1,days:1}
+ };
+ vm.runInNewContext(comparison+';renderComparison()',{
+  $,
+  currentMonth:()=> '2026-06',
+  pad:v=>String(v).padStart(2,'0'),
+  monthStats:month=>({pd:0,occ:0,hypothermia:0,hyperthermia:0,...months[month]}),
+  monthCoverage:()=>({incomplete:true}),
+  fmt:(v,d)=>Number(v).toFixed(d)
+ });
+ const chart=elements.get('comparison-los').innerHTML;
+ assert.deepEqual([...chart.matchAll(/class="bar-value">([^<]*)</g)].map(match=>match[1]),['4.0','—','0.0']);
+});
