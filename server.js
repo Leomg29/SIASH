@@ -1,6 +1,6 @@
 
 const express = require("express");
-const {decideMidnightClosure,dateInBrazil,previousDate,NOTE}=require("./census-midnight.cjs");
+const {decideMidnightClosure,dateInBrazil,previousDate,NOTE,createMidnightReconciliation}=require("./census-midnight.cjs");
 const { Pool } = require("pg");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -348,15 +348,13 @@ app.get("/api/pending/:id/history",auth,async(req,res)=>{
   const q=await pool.query('SELECT actor,action,previous_status,new_status,created_at FROM siash_pending_history WHERE task_id=$1 ORDER BY id DESC',[id]);res.json({items:q.rows});
 });
 
-// Idempotent midnight reconciliation: called on startup and authenticated requests.
-// Read-only clinical decision: no new automatic closure or clinical-state mutation.
-async function reconcileMidnightCensus(){
- const referenceDate=previousDate(dateInBrazil(new Date()));
+const readMidnightCensus=createMidnightReconciliation(async referenceDate=>{
  const row=await pool.query("SELECT payload FROM siash_state WHERE id=1");
- if(!row.rows.length)return {status:"pending",referenceDate,reason:"Estado central não inicializado."};
- const daily=row.rows[0].payload?.state?.daily?.find?.(r=>r.date===referenceDate);
- const decision=decideMidnightClosure({daily,referenceDate});
- return decision;
+ return row.rows[0]?.payload?.state?.daily?.find?.(r=>r.date===referenceDate);
+});
+// This operation only evaluates the persisted manual conference.
+async function reconcileMidnightCensus(){
+ return readMidnightCensus();
 }
 // Prévia de janela calculada exclusivamente com o relógio do servidor; sem mutações clínicas.
 app.get("/api/census/window-status",auth,async(req,res)=>{
@@ -373,8 +371,8 @@ app.get("/api/census/window-status",auth,async(req,res)=>{
 });
 app.get("/api/census/midnight-status",auth,async(req,res)=>{
  try{
-  const referenceDate=previousDate(dateInBrazil(new Date()));
   const result=await reconcileMidnightCensus();
+  const {referenceDate}=result;
   // Legacy auto closures remain in the database but never count as a manual conference.
   const legacy=await pool.query("SELECT reference_date FROM siash_census_auto_closures WHERE reference_date=$1",[referenceDate]);
   res.json({status:result.status,referenceDate,reason:result.reason||null,legacyAutomaticRecordExists:legacy.rows.length>0,...(result.status==="manual"?{responsible:result.responsible,registeredAt:result.registeredAt}:{})});
