@@ -220,7 +220,7 @@
 
 <!-- MAPA DE DIETAS -->
 <section id="view-dietas" class="view hidden">
-  <div class="hero"><div><h3>Mapa de Dietas — 24 horas</h3><p>Requisição diária para lactarista. Rascunho reaproveitado do último mapa emitido, sujeito à conferência da prescrição vigente.</p></div></div>
+  <div class="hero"><div><h3>Mapa de Dietas — 24 horas</h3><p>Requisição diária para lactarista. Dietas anteriores só são reaproveitadas para a mesma internação e exigem conferência da prescrição vigente.</p></div></div>
   <article class="panel">
     <div class="panel-head"><h3>Mapa diário</h3><span id="diet-status">Rascunho</span></div>
     <div class="grid-2"><label>Data <input type="date" id="diet-date"></label><div><button type="button" id="diet-load">Carregar mapa</button></div></div>
@@ -230,6 +230,10 @@
     <p><label>Responsável pela elaboração <input id="diet-author" type="text" maxlength="120"></label></p>
     <p><label><input id="diet-check" type="checkbox"> Conferi os leitos, fórmulas, volumes e intervalos com a prescrição vigente antes da emissão.</label></p>
     <div class="actions"><button type="button" id="diet-save">Salvar rascunho</button> <button type="button" id="diet-issue" class="primary">Confirmar e emitir mapa</button> <button type="button" id="diet-print">Imprimir mapa emitido</button></div>
+    <details>
+      <summary>Emissões arquivadas da data selecionada</summary>
+      <div id="diet-history"></div>
+    </details>
   </article>
 </section>
 

@@ -88,8 +88,21 @@ function validate(){
  return "";
 }
 function hasDiet(r){return !!(String(r.milk1||"").trim()&&Number(r.vol1)>0);}
+function renderHistory(){
+ const saved=mapList().find(map=>map.date===draft.date&&map.status==="emitido");
+ const history=(Array.isArray(S.dietMapHistory)?S.dietMapHistory:[]).filter(map=>map?.date===draft.date);
+ if(saved&&draft.status!=="emitido")history.push(saved);
+ $d("diet-history").innerHTML=history.map(map=>{
+  const rows=(Array.isArray(map.rows)?map.rows:[]).filter(row=>row?.rn).map(row=>
+   "<li>Leito "+esc(row.bed)+" · "+esc(row.rn)+" · "+esc(row.mode)+" · "+
+   esc(row.milk1)+" "+esc(row.vol1)+" · "+esc(row.milk2)+" "+esc(row.vol2)+" · "+esc(row.interval)+"</li>"
+  ).join("");
+  return "<p>"+esc(map.issuedAt)+" · "+esc(map.author)+"</p><ul>"+rows+"</ul>";
+ }).join("")||"<p>Sem emissões arquivadas para esta data.</p>";
+}
 function render(){
  if(!$d("diet-rows")||!draft)return;
+ renderHistory();
  $d("diet-source").textContent=draft.source?"Rascunho baseado no mapa emitido de "+draft.source+"; confira todas as prescrições.":"Mapa novo; confira todas as prescrições.";
  $d("diet-author").value=draft.author||"";
  $d("diet-check").checked=!!draft.checked;

@@ -202,6 +202,7 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   assert.equal(await restarted.locator("#diet-0-rn").inputValue(),"SYNTH-1");
   assert.equal(await restarted.locator("#diet-0-vol1").inputValue(),"");
   assert.equal(await restarted.locator("#diet-0-milk1").inputValue(),"");
+  assert.match(await restarted.locator("#diet-history").textContent(),/SYNTH-1.*LHP 20/);
 
  }finally{
   await browser?.close();
