@@ -30,14 +30,17 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
  const {Pool}=require("pg"),{chromium}=require("playwright"),bcrypt=require("bcryptjs");
  const db=new Pool({connectionString:database,ssl:false});
  const port=18808,origin="http://127.0.0.1:"+port;
- const child=spawn(process.execPath,["server.js"],{env:{...process.env,PORT:String(port),PGSSLMODE:"disable",JWT_SECRET:"synthetic-diet-e2e-postgres-omega3-123"},stdio:"ignore"});
- let browser;
- try{
+ const startServer=()=>spawn(process.execPath,["server.js"],{env:{...process.env,PORT:String(port),PGSSLMODE:"disable",JWT_SECRET:"synthetic-diet-e2e-postgres-omega3-123"},stdio:"ignore"});
+ let child=startServer(),browser;
+ async function waitBoot(){
   for(let i=0;i<100;i++){
-   try{if((await fetch(origin+"/api/health")).ok)break}catch{}
+   try{if((await fetch(origin+"/api/health")).ok)return}catch{}
    if(child.exitCode!==null||i===99)throw Error("Servidor descartável não iniciou");
    await delay(100);
   }
+ }
+ try{
+  await waitBoot();
   const users=["diet_synthetic_"+Date.now(),"diet_other_"+Date.now()],password="SyntheticDiet!2026";
   for(const user of users)await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'operational')",[user,await bcrypt.hash(password,4)]);
   browser=await chromium.launch({headless:true});
@@ -203,6 +206,33 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   assert.equal(await restarted.locator("#diet-0-vol1").inputValue(),"");
   assert.equal(await restarted.locator("#diet-0-milk1").inputValue(),"");
   assert.match(await restarted.locator("#diet-history").textContent(),/SYNTH-1.*LHP 20/);
+  const issued=await restarted.evaluate(async()=>{
+   const remote=await cloudJson("/api/state");
+   const state=remote.payload.state;
+   const admission=state.beds[0].episodeId;
+   const previous=state.dietMaps[0];
+   const map={...previous,date:"2099-01-01",status:"emitido",checked:true,issuedBy:SESSION.user,
+    issuedAt:new Date().toISOString(),rows:previous.rows.map(row=>({...row,
+     episodeId:row.bed===1?admission:null,mode:"unica",milk1:"",vol1:"",milk2:"",vol2:"",interval:"",note:""}))};
+   const send=author=>{
+    const payload=structuredClone(remote.payload);
+    payload.state.dietMaps.push({...map,author});
+    return fetch("/api/state",{method:"PUT",headers:cloudHeaders({"Content-Type":"application/json"}),
+     body:JSON.stringify({base_revision:remote.revision,payload})});
+   };
+   const responses=await Promise.all([send("Profissional A"),send("Profissional B")]);
+   return {statuses:responses.map(response=>response.status).sort(),state:await cloudJson("/api/state")};
+  });
+  assert.deepEqual(issued.statuses,[200,409]);
+  assert.equal(issued.state.payload.state.dietMaps.filter(map=>map.date==="2099-01-01").length,1);
+  assert.deepEqual(issued.state.payload.state.dietMapHistory,[stored]);
+  const stop=new Promise(resolve=>child.once("exit",resolve));
+  child.kill("SIGTERM");
+  await stop;
+  child=startServer();
+  await waitBoot();
+  assert.deepEqual(await restarted.evaluate(()=>cloudJson("/api/state")),issued.state);
+
 
  }finally{
   await browser?.close();

@@ -13,6 +13,8 @@ test("a previous admission's diet cannot be issued for a reused RN identifier", 
  const map = {date:"2026-11-30",status:"emitido",rows,author:"Fixture",checked:true,
   issuedBy:"fixture",issuedAt:"2026-11-30T12:00:00Z"};
  assert.equal(validateDietMutation({beds},{beds,dietMaps:[map]},"fixture"),"DIET_EPISODE_CHANGED");
+ const legacyBeds=beds.map(({episodeId,...bed})=>bed);
+ assert.equal(validateDietMutation({beds:legacyBeds},{beds:legacyBeds,dietMaps:[map]},"fixture"),"DIET_EPISODE_UNCONFIRMED");
 });
 
 test("the server establishes episodes on committed admissions and ignores browser claims", () => {
