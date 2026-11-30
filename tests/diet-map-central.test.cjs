@@ -146,6 +146,18 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   });
   assert.equal(await first.locator("#diet-2-rn").inputValue(),"");
   assert.equal(await first.locator("#diet-2-vol1").inputValue(),"");
+
+  await browser.close();
+  browser=await chromium.launch({headless:true});
+  const restarted=await browser.newPage();
+  await restarted.goto(origin,{waitUntil:"domcontentloaded"});
+  await open(restarted,users[1]);
+  assert.equal(await restarted.locator("#diet-0-rn").inputValue(),"SYNTH-1");
+  assert.equal(await restarted.locator("#diet-0-note").inputValue(),"Primeira edição sintética");
+  assert.equal(await restarted.locator("#diet-0-vol1").inputValue(),"20");
+  const central=await restarted.evaluate(()=>cloudJson("/api/state"));
+  assert.equal(central.payload.state.dietMaps.filter(map=>map.date===mapDate).length,1);
+  assert.deepEqual(central.payload.state.dietMapHistory,[stored]);
  }finally{
   await browser?.close();
   if(child.exitCode===null){const exited=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await exited;}
