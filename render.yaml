@@ -4,8 +4,7 @@ services:
     runtime: node
     plan: free
     buildCommand: npm install
-    startCommand: npm start
-    healthCheckPath: /api/health
+    startCommand: node server.js
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -14,7 +13,7 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: PGSSLMODE
-        value: disable
+        value: verify-full
       - key: OPENAI_API_KEY
         sync: false
       - key: OPENAI_MODEL

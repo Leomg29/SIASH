@@ -30,4 +30,21 @@ function decideMidnightClosure({daily,referenceDate,admissionRecord,now=new Date
  if(conference)return {status:"pending",reason:"Conferência anterior não corresponde à data ou à contagem atual; revisar manualmente."};
  return {status:"pending",reason:"Fechamento exclusivamente manual: registre a conferência do censo com responsável e contagem válida."};
 }
-module.exports={TZ,NOTE,dateInBrazil,previousDate,midnightBrazilUtc,decideMidnightClosure};
+// Share only in-flight reads. Each later request can observe a new manual conference.
+function createMidnightReconciliation(loadDaily){
+ let active;
+ return async function reconcile(now=new Date()){
+  const referenceDate=previousDate(dateInBrazil(now));
+  while(active){
+   if(active.referenceDate===referenceDate)return active.result;
+   // At the civil-day boundary, finish the previous reference before starting another.
+   await active.result.catch(()=>{});
+  }
+  const result=Promise.resolve().then(()=>loadDaily(referenceDate))
+   .then(daily=>({...decideMidnightClosure({daily,referenceDate,now}),referenceDate}))
+   .finally(()=>{active=undefined;});
+  active={referenceDate,result};
+  return result;
+ };
+}
+module.exports={TZ,NOTE,dateInBrazil,previousDate,midnightBrazilUtc,decideMidnightClosure,createMidnightReconciliation};

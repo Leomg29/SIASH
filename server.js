@@ -1,6 +1,6 @@
 
 const express = require("express");
-const {decideMidnightClosure,dateInBrazil,previousDate,NOTE}=require("./census-midnight.cjs");
+const {decideMidnightClosure,dateInBrazil,previousDate,NOTE,createMidnightReconciliation}=require("./census-midnight.cjs");
 const { Pool } = require("pg");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -15,14 +15,20 @@ const execFileAsync = promisify(execFile);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const DATABASE_URL = process.env.DATABASE_URL;
 const JWT_SECRET = process.env.JWT_SECRET;
-if (!DATABASE_URL) throw new Error("DATABASE_URL não configurada.");
 if (!JWT_SECRET || JWT_SECRET.length < 32) throw new Error("JWT_SECRET deve ter pelo menos 32 caracteres.");
 
-const pool = new Pool({
-  connectionString: DATABASE_URL,
-  ssl: process.env.PGSSLMODE === "disable" ? false : { rejectUnauthorized: false }
+const {postgresConfig}=require("./postgres-config.cjs");
+const pool=new Pool(postgresConfig());
+pool.on("error",()=>{
+  // pg removes the failed idle client. Do not log the client or its credentials.
+  console.warn("Conexão PostgreSQL ociosa encerrada; o pool poderá reconectar.");
+});
+
+let stopping=false;
+app.use((req,res,next)=>{
+ if(!stopping)return next();
+ res.set("Connection","close").status(503).json({ok:false});
 });
 
 app.use(express.json({ limit: "25mb" }));
@@ -226,8 +232,12 @@ async function audit(username,action,details=null){
 }
 
 app.get("/api/health", async (req,res)=>{
-  const users = await pool.query("SELECT COUNT(*)::int n FROM siash_users");
-  res.json({ok:true,configured:users.rows[0].n>0});
+  try{
+    const users=await pool.query({text:"SELECT EXISTS(SELECT 1 FROM siash_users) AS configured",query_timeout:3000});
+    return res.json({ok:true,configured:users.rows[0].configured});
+  }catch{
+    return res.status(503).json({ok:false});
+  }
 });
 
 app.post("/api/bootstrap", async(req,res)=>{
@@ -338,15 +348,13 @@ app.get("/api/pending/:id/history",auth,async(req,res)=>{
   const q=await pool.query('SELECT actor,action,previous_status,new_status,created_at FROM siash_pending_history WHERE task_id=$1 ORDER BY id DESC',[id]);res.json({items:q.rows});
 });
 
-// Idempotent midnight reconciliation: called on startup and authenticated requests.
-// Read-only clinical decision: no new automatic closure or clinical-state mutation.
-async function reconcileMidnightCensus(){
- const referenceDate=previousDate(dateInBrazil(new Date()));
+const readMidnightCensus=createMidnightReconciliation(async referenceDate=>{
  const row=await pool.query("SELECT payload FROM siash_state WHERE id=1");
- if(!row.rows.length)return {status:"pending",referenceDate,reason:"Estado central não inicializado."};
- const daily=row.rows[0].payload?.state?.daily?.find?.(r=>r.date===referenceDate);
- const decision=decideMidnightClosure({daily,referenceDate});
- return decision;
+ return row.rows[0]?.payload?.state?.daily?.find?.(r=>r.date===referenceDate);
+});
+// This operation only evaluates the persisted manual conference.
+async function reconcileMidnightCensus(){
+ return readMidnightCensus();
 }
 // Prévia de janela calculada exclusivamente com o relógio do servidor; sem mutações clínicas.
 app.get("/api/census/window-status",auth,async(req,res)=>{
@@ -363,8 +371,8 @@ app.get("/api/census/window-status",auth,async(req,res)=>{
 });
 app.get("/api/census/midnight-status",auth,async(req,res)=>{
  try{
-  const referenceDate=previousDate(dateInBrazil(new Date()));
   const result=await reconcileMidnightCensus();
+  const {referenceDate}=result;
   // Legacy auto closures remain in the database but never count as a manual conference.
   const legacy=await pool.query("SELECT reference_date FROM siash_census_auto_closures WHERE reference_date=$1",[referenceDate]);
   res.json({status:result.status,referenceDate,reason:result.reason||null,legacyAutomaticRecordExists:legacy.rows.length>0,...(result.status==="manual"?{responsible:result.responsible,registeredAt:result.registeredAt}:{})});
@@ -2278,4 +2286,48 @@ app.get("/api/census/late-requests/:protocol/events",auth,async(req,res)=>{
 app.use(express.static(__dirname,{extensions:["html"]}));
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"index.html")));
 
-initDb().then(async()=>{await reconcileMidnightCensus();app.listen(PORT,()=>console.log(`SIASH Cloud ativa na porta ${PORT}`));setInterval(()=>reconcileMidnightCensus().catch(err=>console.error("Falha no fechamento automático do censo:",err.message)),60000).unref();}).catch(e=>{console.error(e);process.exit(1)});
+const server=require("node:http").createServer(app);
+let censusTimer;
+let censusTask;
+const startup=(async()=>{
+ await initDb();
+ if(stopping)return;
+ await reconcileMidnightCensus();
+ if(stopping)return;
+ server.listen(PORT,()=>console.log(`SIASH Cloud ativa na porta ${PORT}`));
+ censusTimer=setInterval(()=>{
+  if(censusTask||stopping)return;
+  censusTask=reconcileMidnightCensus()
+   .catch(()=>console.error("Falha no fechamento automático do censo."))
+   .finally(()=>{censusTask=undefined;});
+ },60000).unref();
+})();
+startup.catch(()=>{
+ if(!stopping){console.error("Falha na inicialização do SIASH.");process.exit(1);}
+});
+
+async function shutdown(){
+ if(stopping)return;
+ stopping=true;
+ clearInterval(censusTimer);
+ const deadline=setTimeout(()=>{
+  server.closeAllConnections();
+  console.error("Prazo de encerramento do SIASH excedido.");
+  process.exit(1);
+ },20000);
+ try{
+  if(server.listening){
+   await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+  }
+  await startup.catch(()=>{});
+  await censusTask;
+  await pool.end();
+  process.exit(0);
+ }catch{
+  console.error("Falha no encerramento do SIASH.");
+  process.exit(1);
+ }finally{clearTimeout(deadline);}
+}
+
+process.on("SIGTERM",shutdown);
+process.on("SIGINT",shutdown);

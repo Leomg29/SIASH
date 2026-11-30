@@ -53,3 +53,32 @@ test("conferencia sem responsavel, horario ou contagem valida permanece pendente
   assert.equal(decideMidnightClosure({...base,daily:{internados:4,censusConference:conference}}).status,"pending");
  }
 });
+
+test("reconciliações paralelas compartilham a leitura e não reutilizam dados concluídos",async()=>{
+ const {createMidnightReconciliation}=require("../census-midnight.cjs");
+ const days=[],release=[];
+ const reconcile=createMidnightReconciliation(day=>{
+  days.push(day);
+  return new Promise((resolve,reject)=>release.push({resolve,reject}));
+ });
+ const first=reconcile(now),parallel=reconcile(now);
+ const next=reconcile(new Date("2026-11-23T03:01:00Z"));
+ await Promise.resolve();
+ assert.deepEqual(days,["2026-11-21"]);
+ release[0].resolve(null);
+ for(const pending of [first,parallel])assert.equal((await pending).status,"pending");
+ await Promise.resolve();
+ assert.deepEqual(days,["2026-11-21","2026-11-22"]);
+ release[1].resolve(null);
+ assert.equal((await next).referenceDate,"2026-11-22");
+ const retry=reconcile(now);
+ const rejection=assert.rejects(retry,/indisponível/);
+ await Promise.resolve();
+ release[2].reject(Error("indisponível"));
+ await rejection;
+ const recovered=reconcile(now);
+ await Promise.resolve();
+ release[3].resolve(null);
+ assert.equal((await recovered).status,"pending");
+ assert.equal(days.length,4);
+});

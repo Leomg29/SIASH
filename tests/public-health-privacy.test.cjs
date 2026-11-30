@@ -10,10 +10,21 @@ const route=source.slice(start,end);
 test('health publico nao consulta metadados do estado nem divulga usuario',async()=>{
  let handler;
  const app={get:(path,fn)=>{assert.equal(path,'/api/health');handler=fn;}};
- const pool={query:async sql=>{assert.match(sql,/COUNT\(\*\)/);assert.match(sql,/siash_users/);return {rows:[{n:1}]};}};
+ const pool={query:async ({text,query_timeout})=>{assert.match(text,/EXISTS/);assert.match(text,/siash_users/);assert.equal(query_timeout,3000);return {rows:[{configured:true}]};}};
  vm.runInNewContext(route,{app,pool});
  let output;await handler({}, {json:value=>{output=value;}});
  assert.equal(output.ok,true);
  assert.equal(output.configured,true);
  assert.deepEqual(Object.keys(output).sort(),['configured','ok']);
+});
+
+test("health responde 503 sem divulgar detalhes da falha PostgreSQL",async()=>{
+ let handler;
+ const app={get:(_path,fn)=>{handler=fn;}};
+ const pool={query:async()=>{throw Error("detalhes internos");}};
+ vm.runInNewContext(route,{app,pool});
+ let status,output;
+ await handler({}, {status(code){status=code;return this;},json(value){output=value;}});
+ assert.equal(status,503);
+ assert.equal(JSON.stringify(output),'{"ok":false}');
 });
