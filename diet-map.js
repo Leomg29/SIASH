@@ -1,0 +1,191 @@
+/* SIASH Mapa de Dietas — rascunho clínico; não prescreve nem altera volumes automaticamente. */
+(function(){
+const $d=id=>document.getElementById(id);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const dateNow=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+const emptyRow=(n,rn="",episodeId=null)=>({bed:n,rn,episodeId,mode:"unica",milk1:"",vol1:"",milk2:"",vol2:"",interval:"",note:""});
+const MILK_OPTIONS=["Neocate","Pregomim","Aptamil Pré","Aptamil 1","LHP"];
+const milkSelect=(i,k,value)=>{
+ const current=String(value||"").trim();
+ const options=current&&!MILK_OPTIONS.includes(current)?[current,...MILK_OPTIONS]:MILK_OPTIONS;
+ return '<select id="diet-'+i+'-'+k+'"><option value="">Selecione a fórmula</option>'+options.map(v=>'<option value="'+esc(v)+'" '+(current===v?'selected':'')+'>'+esc(v)+(v===current&&!MILK_OPTIONS.includes(v)?' (registro anterior)':'')+'</option>').join("")+"</select>";
+};
+const occupied=b=>b&&b.status==="Ocupado"&&String(b.rn||"").trim();
+const currentBed=n=>S.beds.find(b=>Number(b.n)===n);
+const currentRows=()=>Array.from({length:10},(_,i)=>{
+ const bed=currentBed(i+1);
+ return occupied(bed)?emptyRow(i+1,bed.rn.trim(),bed.episodeId??null):emptyRow(i+1);
+});
+const mapList=()=>Array.isArray(S.dietMaps)?S.dietMaps:[];
+let draft=null,loadedUser=null,loadedMap=null;
+const selected=()=>($d("diet-date")?.value||dateNow());
+function load(){
+ const date=selected(),saved=mapList().find(m=>m.date===date);
+ loadedUser=SESSION.user;loadedMap=JSON.stringify(saved||null);
+ if(saved){draft=JSON.parse(JSON.stringify(saved));reconcileBeds();}
+ else {
+  const prior=mapList().filter(m=>m.date<date&&m.status==="emitido").sort((a,b)=>b.date.localeCompare(a.date))[0];
+  const rows=prior?JSON.parse(JSON.stringify(prior.rows)):currentRows();
+  draft={date,status:"rascunho",source:prior?.date||null,rows,author:"",checked:false};
+ }
+ reconcileBeds();
+ render();
+}
+// A continuidade depende da identidade oficial da internação.
+function reconcileBeds(){
+ if(!draft)return false;
+ const original=draft.rows||[];
+ const current=currentRows();
+ const byEpisode=new Map();
+ for(const row of original){
+  const id=row.episodeId;
+  if(id)byEpisode.set(id,byEpisode.has(id)?null:row);
+ }
+ const next=current.map(row=>{
+  const source=row.episodeId&&byEpisode.get(row.episodeId);
+  return source&&source.rn===row.rn?{...source,bed:row.bed}:row;
+ });
+ const changed=next.some((row,i)=>{
+  const old=original[i];
+  return !old||!cloudStatesEqual({...old,episodeId:old.episodeId??null},row);
+ });
+ if(changed){
+  draft.rows=next;
+  if(draft.status==="emitido"){
+   // A emissão anterior permanece no histórico; alterações assistenciais exigem nova conferência.
+   draft.status="rascunho";draft.issuedAt=null;draft.checked=false;
+   draft.source=draft.date;
+  }else draft.checked=false;
+ }
+ return changed;
+}
+function read(){
+ if(!draft)return;
+ draft.rows.forEach((r,i)=>{
+  const prefix="diet-"+i+"-";
+  for(const k of ["rn","mode","milk1","vol1","milk2","vol2","interval","note"]){const e=$d(prefix+k);if(e)r[k]=e.value;}
+ });
+ for(const row of draft.rows){
+  if(row.mode==="unica")row.milk2="";
+  if(row.mode!=="transicao")row.vol2="";
+ }
+ draft.author=$d("diet-author").value.trim();
+ draft.checked=$d("diet-check").checked;
+}
+function validate(){
+ if(draft.rows.some(row=>row.rn&&!row.episodeId))return "Há leito ocupado sem internação confirmada no servidor. Confira com a equipe autorizada antes de emitir.";
+ if(S.beds.filter(occupied).some(b=>!draft.rows.some(row=>row.bed===Number(b.n)&&row.rn===String(b.rn).trim())))return "Há identificação indisponível ou ambígua na ocupação. Confira os leitos.";
+ if(!draft.author)return "Informe o responsável pela elaboração.";
+ if(!draft.checked)return "Confirme a conferência com a prescrição vigente.";
+ for(const r of draft.rows){
+  if(!r.rn)continue;
+  if(!r.milk1&&!r.vol1&&!r.milk2&&!r.vol2)continue; // RN sem dieta registrada
+  const a=Number(r.vol1),b=Number(r.vol2);
+  if(!r.milk1||!r.vol1||!Number.isFinite(a)||a<=0)return "Leito "+r.bed+": informe primeira fórmula e volume válido.";
+  if(r.mode!=="unica"&&(!r.milk2||r.milk1.trim().toLowerCase()===r.milk2.trim().toLowerCase()))return "Leito "+r.bed+": informe duas fórmulas distintas.";
+  if(r.mode==="transicao"&&(!r.vol2||!Number.isFinite(b)||b<=0))return "Leito "+r.bed+": informe o volume da segunda fórmula.";
+ }
+ return "";
+}
+function hasDiet(r){return !!(String(r.milk1||"").trim()&&Number(r.vol1)>0);}
+function renderHistory(){
+ const saved=mapList().find(map=>map.date===draft.date&&map.status==="emitido");
+ const history=(Array.isArray(S.dietMapHistory)?S.dietMapHistory:[]).filter(map=>map?.date===draft.date);
+ if(saved&&draft.status!=="emitido")history.push(saved);
+ $d("diet-history").innerHTML=history.map(map=>{
+  const rows=(Array.isArray(map.rows)?map.rows:[]).filter(row=>row?.rn).map(row=>
+   "<li>Leito "+esc(row.bed)+" · "+esc(row.rn)+" · "+esc(row.mode)+" · "+
+   esc(row.milk1)+" "+esc(row.vol1)+" · "+esc(row.milk2)+" "+esc(row.vol2)+" · "+esc(row.interval)+"</li>"
+  ).join("");
+  return "<p>"+esc(map.issuedAt)+" · "+esc(map.author)+"</p><ul>"+rows+"</ul>";
+ }).join("")||"<p>Sem emissões arquivadas para esta data.</p>";
+}
+function render(){
+ if(!$d("diet-rows")||!draft)return;
+ renderHistory();
+ $d("diet-source").textContent=draft.source?"Rascunho baseado no mapa emitido de "+draft.source+"; confira todas as prescrições.":"Mapa novo; confira todas as prescrições.";
+ $d("diet-author").value=draft.author||"";
+ $d("diet-check").checked=!!draft.checked;
+ $d("diet-status").textContent=draft.rows.some(row=>row.rn&&!row.episodeId)
+  ?"Emissão bloqueada: internação sem identidade confirmada no servidor."
+  :draft.status==="emitido"?"Mapa emitido — alterações exigem nova emissão":"Rascunho não emitido";
+ $d("diet-rows").innerHTML=draft.rows.map((r,i)=>{
+ const field=(k,type="text",attrs="")=>'<input id="diet-'+i+'-'+k+'" type="'+type+'" value="'+esc(r[k])+'" '+attrs+'>';
+ const sel='<select id="diet-'+i+'-mode">'+[["unica","Dieta única"],["transicao","Transição (preparos separados)"],["alternativa","Alternativas (uma ou outra)"]].map(([v,t])=>'<option value="'+v+'" '+(r.mode===v?"selected":"")+'>'+t+'</option>').join("")+'</select>';
+ return '<tr><td>'+String(r.bed).padStart(2,"0")+'</td><td>'+field("rn","text","readonly")+'</td><td>'+sel+'</td><td>'+milkSelect(i,"milk1",r.milk1)+'</td><td>'+field("vol1","number",'min="0" step="0.1"')+'</td><td>'+milkSelect(i,"milk2",r.milk2)+'</td><td>'+field("vol2","number",'min="0" step="0.1" '+(r.mode!=="transicao"?"disabled":""))+'</td><td>'+field("interval","text",hasDiet(r)?"":'placeholder="Sem dieta" disabled')+'</td><td>'+field("note")+'</td></tr>';
+ }).join("");
+ draft.rows.forEach((r,i)=>{const prefix="diet-"+i+"-";$d(prefix+"mode").addEventListener("change",()=>{read();render()});for(const key of ["milk1","vol1"]){$d(prefix+key).addEventListener("change",()=>{read();if(!hasDiet(draft.rows[i]))draft.rows[i].interval="";else if(!draft.rows[i].interval)draft.rows[i].interval="3/3 h";render()})}});
+}
+function persist(emit=false){
+ if(!SESSION.authenticated||!draft)return;
+ read();
+ if(reconcileBeds()){render();alert("A ocupação mudou. Confira o mapa antes de continuar.");return;}
+ if(emit){const err=validate();if(err){alert(err);return;}
+  if(!confirm("Conferiu todas as dietas com a prescrição vigente? Emitir mapa de 24 horas?"))return;
+  draft.status="emitido";draft.issuedAt=new Date().toISOString();draft.issuedBy=SESSION.user||draft.author;
+ }else if(draft.status==="emitido"){draft.status="rascunho";draft.issuedAt=null;delete draft.issuedBy;}
+ S.dietMaps=S.dietMaps||[];
+ const ix=S.dietMaps.findIndex(m=>m.date===draft.date);
+ if(ix>=0){
+  const old=S.dietMaps[ix];
+  if(old.status==="emitido"){S.dietMapHistory=S.dietMapHistory||[];S.dietMapHistory.push(JSON.parse(JSON.stringify(old)));}
+  S.dietMaps[ix]=JSON.parse(JSON.stringify(draft));
+ }else S.dietMaps.push(JSON.parse(JSON.stringify(draft)));
+ loadedMap=JSON.stringify(draft);
+ save();
+ render();
+ alert(emit?"Emissão registrada localmente. Aguarde a confirmação do servidor antes de imprimir.":"Rascunho registrado localmente. Confira a sincronização Cloud.");
+}
+async function printMap(){
+ read();
+ if(reconcileBeds()){render();alert("A internação mudou. Confira e emita um novo mapa.");return;}
+ if(draft.status!=="emitido"){alert("Emita o mapa antes de imprimir.");return;}
+ const user=SESSION.user;
+ const current=mapList().find(m=>m.date===draft.date);
+ if(!current||current.status!=="emitido"){alert("Mapa ainda não salvo.");return;}
+ if(SIASH_CLOUD.enabled&&(SIASH_CLOUD.conflict||SIASH_CLOUD.syncing||cloudPending()||cloudBaseUser!==SESSION.user||!cloudStatesEqual(current,cloudBaseSnapshot?.dietMaps?.find(m=>m.date===current.date)))){alert("A sincronização Cloud está pendente. Confirme a sincronização antes de imprimir.");return;}
+ try{
+  const remote=await cloudJson("/api/state");
+  const remoteState=remote.payload?.state;
+  const official=remoteState?.dietMaps?.find(map=>map.date===current.date);
+  if(SESSION.user!==user||!SESSION.authenticated||draft.date!==current.date||
+     SIASH_CLOUD.syncing||SIASH_CLOUD.conflict||cloudPending()||
+     remote.revision!==SIASH_CLOUD.revision||!cloudStatesEqual(official,current)||
+     current.rows.some(row=>{
+      const bed=remoteState?.beds?.find(item=>item.n===row.bed);
+      return occupied(bed)?!row.episodeId||row.episodeId!==bed.episodeId:!!row.rn;
+     })){
+   alert("O estado central mudou. Atualize e confira a internação antes de imprimir.");return;
+  }
+ }catch{alert("Não foi possível verificar a internação no servidor.");return;}
+ const lines=current.rows.map(r=>{
+ const f1=r.milk1?esc(r.milk1)+" — "+esc(r.vol1)+" mL":"";
+ const f2=r.mode==="transicao"&&r.milk2?esc(r.milk2)+" — "+esc(r.vol2)+" mL":"";
+ const isAlternative=r.mode==="alternativa"&&r.milk1&&r.milk2;
+ const dietText=isAlternative
+  ?esc(r.milk1)+" / "+esc(r.milk2)+" — "+esc(r.vol1)+" mL"
+  :f1+(f2?"<br>"+f2:"");
+ const mode=r.mode==="transicao"?"TRANSIÇÃO: preparar separadamente":r.mode==="alternativa"?"ALTERNATIVAS: preparar somente uma":"";
+ return '<tr><td>'+String(r.bed).padStart(2,"0")+'</td><td>'+esc(r.rn)+'</td><td>'+dietText+(mode?"<br><strong>"+mode+"</strong>":"")+'</td><td>'+((r.rn&&r.milk1&&r.vol1)?esc(r.interval):'')+'</td></tr>';
+ }).join("");
+ const w=window.open("","_blank");
+ if(!w){alert("Permita a janela de impressão neste navegador.");return;}
+ w.document.write('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Mapa de Dietas '+esc(current.date)+'</title><style>body{font:12px Arial;margin:18mm;color:#222}h2,h3{text-align:center;margin:5px}table{width:100%;border-collapse:collapse;margin-top:18px}th,td{border:1px solid #555;padding:7px;vertical-align:top}th{background:#9b6038;color:white}p{margin:12px 0}@page{size:A4 portrait;margin:12mm}</style><h3>FUNDAÇÃO HOSPITALAR DR. MOISÉS MAGALHÃES FREIRE</h3><h2>UTI NEONATAL | REQUISIÇÃO DE DIETAS</h2><p>Data: '+esc(current.date)+' &nbsp; Validade: 24 horas</p><p>Conferir as informações com a prescrição vigente antes do preparo e da administração.</p><table><thead><tr><th>LEITO</th><th>IDENTIFICAÇÃO DO RN</th><th>DIETA / VOLUME POR TIPO</th><th>INTERVALO</th></tr></thead><tbody>'+lines+'</tbody></table><p style="margin-top:36px">Responsável pela elaboração: '+esc(current.author)+'</p></html>');
+ w.document.close();w.focus();w.print();
+}
+window.renderDietMap=function(){
+ if(!$d("diet-date")||!SESSION.authenticated)return;
+ const saved=mapList().find(m=>m.date===selected());
+ if(!draft||loadedUser!==SESSION.user||selected()!==draft.date||loadedMap!==JSON.stringify(saved||null)){load();return;}
+ read();if(reconcileBeds())render();
+};
+window.initDietMap=function(){
+ if(!$d("diet-date"))return;
+ $d("diet-date").value=dateNow();
+ $d("diet-date").addEventListener("change",load);
+ $d("diet-load").addEventListener("click",load);
+ $d("diet-save").addEventListener("click",()=>persist(false));
+ $d("diet-issue").addEventListener("click",()=>persist(true));
+ $d("diet-print").addEventListener("click",printMap);
+};
+})();
