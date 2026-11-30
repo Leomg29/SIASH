@@ -41,3 +41,19 @@ artefato, não a hora exata do snapshot.
 - Registre o ponto recuperável e o tempo até a aplicação voltar a operar.
   Verifique login e autorização no destino. Revogue os acessos temporários e
   aplique a política de descarte ou retenção da instituição.
+
+## Integridade do manifesto
+
+A cópia usa GnuPG simétrico com proteção de integridade OpenPGP. O
+`manifest.gpg` protege os campos de formato, escopo, versão, data e SHA-256 do
+arquivo criptografado. Preserve também `manifest.txt` e `SHA256SUMS`. Antes de
+conectar ao destino, a restauração compara os metadados publicados com a cópia
+protegida e valida o arquivo em um diretório temporário privado. O operador
+precisa de espaço para essa segunda cópia cifrada.
+
+Isso detecta alterações de quem não possui a chave. A proteção não identifica
+um autor individual nem detecta, sozinha, a substituição de todo o conjunto por
+um backup anterior genuíno. Para detectar esse caso, registre o SHA-256 do
+arquivo, a data e a origem em inventário institucional independente e confira
+esse inventário antes da restauração. Backups legados sem `manifest.gpg`
+requerem procedimento institucional de verificação separado.

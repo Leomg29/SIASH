@@ -16,8 +16,12 @@ key=${SIASH_BACKUP_KEY_FILE:-}
 [[ -z "${PGPASSWORD:-}" && -r "${PGPASSFILE:-/nonexistent}" ]] || fail 'Use um PGPASSFILE protegido, sem PGPASSWORD.'
 [[ "$(stat -c %a "$PGPASSFILE")" == 600 || "$(stat -c %a "$PGPASSFILE")" == 400 ]] || fail 'Permissão de PGPASSFILE deve ser 0600 ou 0400.'
 sql(){ psql -X -w -At -v ON_ERROR_STOP=1 -c "$1"; }
-crypto=(gpg --batch --pinentry-mode loopback --no-symkey-cache --passphrase-file "$key")
+crypto=(gpg --no-options --batch --pinentry-mode loopback --no-symkey-cache --passphrase-file "$key")
 archive=siash.dump.gpg
+manifest=manifest.txt
+protected_manifest=manifest.gpg
+encrypt(){ "${crypto[@]}" --symmetric --cipher-algo AES256 --force-mdc "$@"; }
+validate_archive(){ "${crypto[@]}" --decrypt "$1" | { pg_restore --list >/dev/null; cat >/dev/null; }; }
 
 if [[ "$mode" == backup ]]; then
  [[ "${SIASH_BACKUP_SCOPE_APPROVED:-}" == public-siash ]] || fail 'Confirme a revisão do esquema public e de suas dependências.'
@@ -29,12 +33,15 @@ if [[ "$mode" == backup ]]; then
  scope_ok=$(sql "SELECT to_regclass('public.siash_state') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S','f') AND left(c.relname,6)<>'siash_')")
  [[ "$scope_ok" == t ]] || fail 'Escopo public contém relações fora do SIASH ou não contém o estado central.'
  staging=$(mktemp -d "$(dirname "$directory")/.siash-staging.XXXXXXXX")
- trap 'rm -f -- "$staging/$archive" "$staging/SHA256SUMS" "$staging/manifest.txt"; rmdir -- "$staging" 2>/dev/null || true' EXIT
+ trap 'rm -f -- "$staging/$archive" "$staging/SHA256SUMS" "$staging/$manifest" "$staging/$protected_manifest"; rmdir -- "$staging" 2>/dev/null || true' EXIT
  pg_dump -w -Fc --schema=public --lock-wait-timeout=5s --no-owner --no-acl |
-  "${crypto[@]}" --symmetric --cipher-algo AES256 --output "$staging/$archive"
- "${crypto[@]}" --decrypt "$staging/$archive" | { pg_restore --list >/dev/null; cat >/dev/null; }
+  encrypt --output "$staging/$archive"
+ validate_archive "$staging/$archive"
  (cd "$staging" && sha256sum "$archive" > SHA256SUMS)
- printf 'created_utc=%s\npostgres_version_num=%s\nscope=public-siash\n' "$(date -u +%FT%TZ)" "$server" > "$staging/manifest.txt"
+ digest=$(cut -d ' ' -f 1 "$staging/SHA256SUMS")
+ printf 'format=siash-public-v2\ncreated_utc=%s\npostgres_version_num=%s\nscope=public-siash\nsha256=%s\n' \
+  "$(date -u +%FT%TZ)" "$server" "$digest" > "$staging/$manifest"
+ encrypt --output "$staging/$protected_manifest" "$staging/$manifest"
  mv -T -n -- "$staging" "$directory"
  [[ ! -d "$staging" ]] || fail 'O destino foi ocupado por outra operação.'
  printf 'Backup criptografado e inventário validado.\n'
@@ -42,13 +49,26 @@ else
  [[ "${SIASH_RESTORE_ISOLATED:-}" == yes && "$PGHOST" == localhost && "$PGDATABASE" =~ ^siash_restore_[a-zA-Z0-9_]+$ ]] ||
   fail 'Use somente um destino segregado via localhost com prefixo siash_restore_.'
  [[ -d "$directory" ]] || fail 'Cópia não encontrada.'
- expected=$(awk 'NR==1{print $1}' "$directory/SHA256SUMS")
- actual=$(sha256sum "$directory/$archive" | awk '{print $1}')
+ # Restore uses the same private ciphertext snapshot that passed validation.
+ staging=$(mktemp -d)
+ trap 'rm -f -- "$staging/$archive" "$staging/$manifest" "$staging/SHA256SUMS" "$staging/gpg-status"; rmdir -- "$staging" 2>/dev/null || true' EXIT
+ cp -- "$directory/$archive" "$staging/$archive"
+ "${crypto[@]}" --max-output 4096 --status-fd 3 --decrypt "$directory/$protected_manifest" 3>"$staging/gpg-status" > "$staging/$manifest" ||
+  fail 'Manifesto criptográfico ausente ou inválido.'
+ grep -Fq '[GNUPG:] NEED_PASSPHRASE_SYM ' "$staging/gpg-status" &&
+ grep -Fxq '[GNUPG:] GOODMDC' "$staging/gpg-status" || fail 'Proteção simétrica do manifesto não confirmada.'
+ cmp -s -- "$staging/$manifest" "$directory/$manifest" || fail 'Manifesto divergente.'
+ grep -Fxq 'format=siash-public-v2' "$staging/$manifest" &&
+ grep -Fxq 'scope=public-siash' "$staging/$manifest" || fail 'Formato ou escopo de backup incompatível.'
+ expected=$(sed -n 's/^sha256=//p' "$staging/$manifest")
+ actual=$(sha256sum "$staging/$archive" | cut -d ' ' -f 1)
  [[ "$expected" =~ ^[0-9a-f]{64}$ && "$actual" == "$expected" ]] || fail 'Checksum incompatível.'
- "${crypto[@]}" --decrypt "$directory/$archive" | { pg_restore --list >/dev/null; cat >/dev/null; }
+ printf '%s  %s\n' "$actual" "$archive" > "$staging/SHA256SUMS"
+ cmp -s -- "$staging/SHA256SUMS" "$directory/SHA256SUMS" || fail 'Checksum publicado divergente.'
+ validate_archive "$staging/$archive"
  empty=$(sql "SELECT NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S','f'))")
  [[ "$empty" == t ]] || fail 'O esquema de destino deve estar vazio.'
- "${crypto[@]}" --decrypt "$directory/$archive" |
+ "${crypto[@]}" --decrypt "$staging/$archive" |
   pg_restore -w --schema=public --dbname="$PGDATABASE" --single-transaction --exit-on-error --no-owner --no-acl
  printf 'Restauração concluída. Execute a auditoria agregada no destino.\n'
 fi
