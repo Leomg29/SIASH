@@ -27,6 +27,10 @@ function cloudThreeWayMerge(base,local,server){
  function merge(b,l,r,path){
   if(eq(l,b))return structuredCloneSafe(r);
   if(eq(r,b)||eq(l,r))return structuredCloneSafe(l);
+  if(path==="dietMaps"||path==="dietMapHistory"){
+   conflicts.push({path,base:b,local:l,server:r});
+   return structuredCloneSafe(r);
+  }
   if(Array.isArray(b)&&Array.isArray(l)&&Array.isArray(r)){
    if(path==="beds"){
     const keyed=a=>a.every(x=>x&&Number.isSafeInteger(Number(x.n)))&&new Set(a.map(x=>Number(x.n))).size===a.length;
@@ -1754,7 +1758,7 @@ async function runCloudflareFallbackDiagnostic(){
    out.innerHTML=`<strong>FALHOU:</strong> ${safe(e.message||"Não foi possível concluir o diagnóstico.")}`;
  }finally{btn.disabled=false}
 }
-function renderAll(){renderClock();populateBedSelects();renderDashboard();renderShift();renderDaily();renderBeds();renderMovements();renderChecklist();renderCare();renderPicc();renderPipa();renderPending();renderIndicators();renderComparison();renderDocs();renderSettings();renderAdmin();applyPermissions()}
+function renderAll(){renderClock();populateBedSelects();renderDashboard();renderShift();renderDaily();renderBeds();renderMovements();renderChecklist();renderCare();renderPicc();renderPipa();renderPending();renderIndicators();renderComparison();renderDocs();renderSettings();renderAdmin();renderDietMap();applyPermissions()}
 document.querySelectorAll(".nav-item").forEach(btn=>btn.addEventListener("click",()=>{document.querySelectorAll(".nav-item").forEach(b=>b.classList.remove("active"));btn.classList.add("active");document.querySelectorAll(".view").forEach(v=>v.classList.add("hidden"));$("view-"+btn.dataset.view).classList.remove("hidden");$("page-title").textContent=btn.textContent;renderAll();if(btn.dataset.view==="administracao")loadAdminUsers();if(btn.dataset.view==="pendencias")loadSharedPending()}))
 $("admin-user-form").addEventListener("submit",async e=>{
  e.preventDefault();
@@ -2033,5 +2037,6 @@ $("doc-access-form")?.addEventListener("submit",e=>{
  const sec=securityState()||{};sec.docAccess=sec.docAccess||{};sec.docAccess[user]={sector,level};setSecurityState(sec);
  auditAdmin(`Acesso documental definido: ${user} · ${sector} · ${level}`);renderDocAccessList();showToast("Acesso documental salvo",1200);
 });
+initDietMap();
 renderAll();
 // v0.12.8 — base consolidada: cadastro assistido de novos documentos + conferência técnica em janela; preserva todas as regras v0.12.5.

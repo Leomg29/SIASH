@@ -477,6 +477,9 @@ app.put("/api/state",auth,async(req,res)=>{
       if(!valid){await client.query("ROLLBACK");return res.status(422).json({error:"LEGACY_DRAFT_RECOVERY_INVALID",message:"A recuperação só pode acrescentar lançamentos diários válidos e ainda ausentes na versão central."});}
       historyReason=JSON.stringify({action:"legacy-daily-recovery",baseRevision:current,recoveredDates:added.map(row=>row.date)});
     }
+    const {validateDietMutation}=require("./diet-map-integrity.cjs");
+    const dietError=validateDietMutation(cur.rows[0].payload?.state,payload.state||{},req.user.u);
+    if(dietError){await client.query("ROLLBACK");return res.status(422).json({error:dietError});}
     const docsVerdict=docsGuard.validateDocsMutation(cur.rows[0].payload?.state?.docs||[],payload?.state?.docs||[]);
     if(!docsVerdict.ok){await client.query("ROLLBACK");return res.status(422).json({error:docsVerdict.code});}
     const {validateShiftMutation,stampShiftMutation}=require("./shift-care-integrity.cjs");

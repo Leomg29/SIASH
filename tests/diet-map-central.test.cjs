@@ -1,0 +1,101 @@
+"use strict";
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const {spawn}=require("node:child_process");
+const {setTimeout:delay}=require("node:timers/promises");
+const {validateDietMutation}=require("../diet-map-integrity.cjs");
+
+const makeRows=()=>Array.from({length:10},(_,i)=>({
+ bed:i+1,rn:i===0?"SYNTH-1":"",mode:"unica",milk1:i===0?"LHP":"",vol1:i===0?"20":"",
+ milk2:"",vol2:"",interval:i===0?"3/3 h":"",note:""
+}));
+const sample=()=>({date:"2020-01-01",status:"emitido",rows:makeRows(),author:"Teste",checked:true,issuedBy:"synthetic",issuedAt:"2020-01-01T12:00:00Z"});
+const occupancy=[{n:1,rn:"SYNTH-1",status:"Ocupado"}];
+
+test("Diet map rejects an unconfirmed issuer, changed occupancy and lost archive",()=>{
+ const map=sample();
+ assert.equal(validateDietMutation({}, {beds:occupancy,dietMaps:[map]}, "synthetic"),null);
+ assert.equal(validateDietMutation({}, {beds:occupancy,dietMaps:[map]}, "different"),"DIET_CONFIRMATION_REQUIRED");
+ assert.equal(validateDietMutation({}, {beds:[],dietMaps:[map]}, "synthetic"),"DIET_OCCUPANCY_CHANGED");
+ const draft={...map,status:"rascunho"};
+ const before={dietMaps:[map]};
+ assert.equal(validateDietMutation(before,{dietMaps:[draft]},"synthetic"),"DIET_HISTORY_IMMUTABLE");
+ assert.equal(validateDietMutation(before,{dietMaps:[draft],dietMapHistory:[map]},"synthetic"),null);
+ assert.equal(validateDietMutation(before,{dietMaps:[]},"synthetic"),"DIET_MAP_REMOVAL_FORBIDDEN");
+});
+
+test("Chromium/PostgreSQL: issued diet survives reload and is visible to second user",{skip:process.env.SIASH_ISOLATED_CI!=="1",timeout:60000},async()=>{
+ const database="postgres://siash_ci:siash_ci@127.0.0.1:5432/siash_ci";
+ assert.equal(process.env.DATABASE_URL,database);
+ const {Pool}=require("pg"),{chromium}=require("playwright"),bcrypt=require("bcryptjs");
+ const db=new Pool({connectionString:database,ssl:false});
+ const port=18808,origin="http://127.0.0.1:"+port;
+ const child=spawn(process.execPath,["server.js"],{env:{...process.env,PORT:String(port),PGSSLMODE:"disable",JWT_SECRET:"synthetic-diet-e2e-postgres-omega3-123"},stdio:"ignore"});
+ let browser;
+ try{
+  for(let i=0;i<100;i++){
+   try{if((await fetch(origin+"/api/health")).ok)break}catch{}
+   if(child.exitCode!==null||i===99)throw Error("Servidor descartável não iniciou");
+   await delay(100);
+  }
+  const users=["diet_synthetic_"+Date.now(),"diet_other_"+Date.now()],password="SyntheticDiet!2026";
+  for(const user of users)await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'operational')",[user,await bcrypt.hash(password,4)]);
+  browser=await chromium.launch({headless:true});
+  const first=await browser.newPage();
+  await first.goto(origin,{waitUntil:"domcontentloaded"});
+  const state=await first.evaluate(()=>S);
+  state.beds[0]={...state.beds[0],status:"Ocupado",rn:"SYNTH-1"};
+  await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload",[{state}]);
+  async function open(page,user){
+   page.on("dialog",d=>d.accept());
+   await page.locator("#login-user").fill(user);
+   await page.locator("#login-pass").fill(password);
+   await page.locator("#login-btn").click();
+   await page.locator('[data-view="dietas"]').click();
+  }
+  await open(first,users[0]);
+  assert.equal(await first.locator("#diet-0-rn").inputValue(),"SYNTH-1");
+  await first.locator("#diet-0-mode").selectOption("alternativa");
+  await first.locator("#diet-0-milk1").selectOption("LHP");
+  await first.locator("#diet-0-vol1").fill("20");
+  await first.locator("#diet-0-vol1").dispatchEvent("change");
+  await first.locator("#diet-0-milk2").selectOption("Pregomim");
+  await first.locator("#diet-author").fill("Responsável sintético");
+  await first.locator("#diet-check").check();
+  const saved=first.waitForResponse(r=>r.url()===origin+"/api/state"&&r.request().method()==="PUT");
+  await first.locator("#diet-issue").click();
+  const receipt=await saved;
+  assert.equal(receipt.status(),200,await receipt.text());
+  await first.waitForFunction(()=>!SIASH_CLOUD.syncing&&cloudPending()===null);
+  const second=await browser.newPage();
+  await second.goto(origin,{waitUntil:"domcontentloaded"});
+  await open(second,users[1]);
+  assert.equal(await second.locator("#diet-0-vol1").inputValue(),"20");
+  assert.match(await second.locator("#diet-status").innerText(),/Mapa emitido/);
+  await second.evaluate(()=>{window.open=()=>({document:{write:html=>{window.syntheticPrint=html},close(){}},focus(){},print(){}});});
+  await second.locator("#diet-print").click();
+  const print=await second.evaluate(()=>window.syntheticPrint);
+  assert.match(print,/LHP \/ Pregomim — 20 mL/);
+  assert.match(print,/Validade: 24 horas/);
+  const stored=(await db.query("SELECT payload->'state'->'dietMaps'->0 AS map FROM siash_state WHERE id=1")).rows[0].map;
+  assert.equal(stored.issuedBy,users[0]);
+  assert.equal(stored.rows[0].vol1,"20");
+  await first.locator("#diet-0-note").fill("Primeira edição sintética");
+  const accepted=first.waitForResponse(r=>r.url()===origin+"/api/state"&&r.request().method()==="PUT");
+  await first.locator("#diet-save").click();
+  assert.equal((await accepted).status(),200);
+  await first.waitForFunction(()=>!SIASH_CLOUD.syncing&&cloudPending()===null);
+  await second.locator("#diet-0-note").fill("Segunda edição sintética");
+  const conflicted=second.waitForResponse(r=>r.url()===origin+"/api/state"&&r.request().method()==="PUT");
+  await second.locator("#diet-save").click();
+  assert.equal((await conflicted).status(),409);
+  await second.waitForFunction(()=>SIASH_CLOUD.conflict&&cloudPending()?.state?.dietMaps?.[0]?.rows?.[0]?.note==="Segunda edição sintética");
+  const persisted=(await db.query("SELECT payload->'state' AS data FROM siash_state WHERE id=1")).rows[0].data;
+  assert.equal(persisted.dietMaps[0].rows[0].note,"Primeira edição sintética");
+  assert.deepEqual(persisted.dietMapHistory,[stored]);
+ }finally{
+  await browser?.close();
+  if(child.exitCode===null){const exited=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await exited;}
+  await db.end();
+ }
+});
