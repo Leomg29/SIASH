@@ -202,6 +202,15 @@ async function cloudAuthenticate(username,password,bootstrap=false){
  const data=await cloudJson(bootstrap?"/api/bootstrap":"/api/login",{method:"POST",body:JSON.stringify({username,password})});
  SIASH_CLOUD.token=data.token;sessionStorage.setItem("siash_cloud_token",data.token);return data;
 }
+function applyDietEpisodeStamps(state, stamps, original=state){
+ for(const stamp of stamps||[]){
+  const bed=state.beds?.find(item=>item.n===stamp.n);
+  const sent=original.beds?.find(item=>item.n===stamp.n);
+  if(!bed||!sent||bed.status!==stamp.status||bed.rn!==stamp.rn||bed.episodeId!==sent.episodeId)continue;
+  if(stamp.episodeId)bed.episodeId=stamp.episodeId;
+  else delete bed.episodeId;
+ }
+}
 function cloudPayload(){return {state:S,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()}}
 function parkCloudDraft(){
  const pending=cloudPending();
@@ -325,6 +334,8 @@ function scheduleCloudSave({retry=false}={}){
    try{
      const r=await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:cloudPayload(),base_revision:SIASH_CLOUD.revision})});
      SIASH_CLOUD.revision=r.revision;
+     applyDietEpisodeStamps(S,r.diet_episode_stamps,sentState);
+     applyDietEpisodeStamps(sentState,r.diet_episode_stamps);
      // Incorporar metadados oficiais do servidor na base e no rascunho atual.
      // Nunca sobrescrever edições feitas durante o envio.
      if(r.bed_event_stamps){
@@ -334,7 +345,7 @@ function scheduleCloudSave({retry=false}={}){
              sentState[key][stamp.index]=stamp.event;
              if(Array.isArray(S[key])&&S[key][stamp.index]){
                const current=S[key][stamp.index],official=stamp.event;
-               const core=x=>JSON.stringify(Object.fromEntries(Object.entries(x).filter(([k])=>!["id","recordedBy","recordedAt","recordedAtSaoPaulo","timeZone"].includes(k))));
+               const core=x=>JSON.stringify(Object.fromEntries(Object.entries(x).filter(([k])=>!["id","recordedBy","recordedAt","recordedAtSaoPaulo","timeZone","episodeId"].includes(k))));
                if(core(current)===core(official))S[key][stamp.index]=official;
              }
            }
@@ -620,6 +631,7 @@ async function showCloudConflictPanel(){
     try{
      const response=await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:{state:merged,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()},base_revision:remoteRevision})});
      if(SIASH_CLOUD.editGeneration!==localGeneration){preserveCloudDraft("merge-concurrent-edit");SIASH_CLOUD.conflict=true;updateCloudBadge("Nova edição durante conciliação · rascunho protegido",true);return}
+     applyDietEpisodeStamps(merged,response.diet_episode_stamps);
      S=merged;SIASH_CLOUD.revision=response.revision;cloudSetBase(merged);
      SIASH_CLOUD.conflict=false;clearCloudDraft();localStorage.setItem(STORE,JSON.stringify(S));
      normalize();renderAll();panel.hidden=true;updateCloudBadge("Conciliação salva");
@@ -1826,7 +1838,7 @@ $("d-altas-todas-canguru").addEventListener("change",syncAllDischargesToCanguru)
 $("d-alta-canguru").addEventListener("input",()=>{$("d-altas-todas-canguru").checked=false});
 $("d-date").addEventListener("change",()=>{const date=$("d-date").value;loadDailyForm(date);renderDaily()})
 $("thermal-add").addEventListener("click",()=>{const date=$("d-date").value||todayISO(),bedNo=+$("thermal-bed").value,b=S.beds.find(x=>x.n===bedNo);if(!b)return alert("Selecione um leito válido.");if(b.status!=="Ocupado")return alert("O leito selecionado não está marcado como ocupado. Atualize a Gestão de Leitos antes de registrar o evento.");if(!String(b.rn||"").trim())return alert("O leito ocupado está sem identificador do RN. Informe o identificador não nominal na Gestão de Leitos.");S.thermalEvents.push({id:"THERM-"+Date.now()+"-"+Math.random().toString(36).slice(2,7),date,bed:bedNo,rn:String(b.rn).trim(),type:$("thermal-type").value,note:$("thermal-note").value.trim(),createdAt:new Date().toISOString()});$("thermal-note").value="";save();showToast("Evento térmico registrado",1200)})
-$("bed-form").addEventListener("submit",e=>{e.preventDefault();const b=S.beds.find(x=>x.n==+$("bed-number").value);if(!b)return;const status=$("bed-status").value,rn=$("bed-rn").value.trim();if(status==="Ocupado"&&!rn)return alert("Informe o identificador não nominal do RN antes de ocupar o leito.");if(status!=="Ocupado"&&rn)return alert("Leitos livres ou bloqueados não podem manter um identificador de RN. Confira a movimentação antes de salvar.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.rn!==rn)return alert("Substituição de RN em leito ocupado bloqueada. Registre a movimentação clínica e confira a ocupação.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.profile!==$("bed-profile").value)return alert("Para mudar o perfil assistencial sem deslocar o RN, use o formulário Alterar perfil assistencial.");b.status=status;b.profile=$("bed-profile").value;b.rn=rn;b.note=$("bed-note").value.trim();save()})
+$("bed-form").addEventListener("submit",e=>{e.preventDefault();const b=S.beds.find(x=>x.n==+$("bed-number").value);if(!b)return;const status=$("bed-status").value,rn=$("bed-rn").value.trim();if(status==="Ocupado"&&!rn)return alert("Informe o identificador não nominal do RN antes de ocupar o leito.");if(status!=="Ocupado"&&rn)return alert("Leitos livres ou bloqueados não podem manter um identificador de RN. Confira a movimentação antes de salvar.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.rn!==rn)return alert("Substituição de RN em leito ocupado bloqueada. Registre a movimentação clínica e confira a ocupação.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.profile!==$("bed-profile").value)return alert("Para mudar o perfil assistencial sem deslocar o RN, use o formulário Alterar perfil assistencial.");if(b.status!==status&&(SIASH_CLOUD.syncing||SIASH_CLOUD.conflict||cloudBaseSnapshot?.beds?.find(bed=>bed.n===b.n)?.status!==b.status))return alert("Aguarde a confirmação da ocupação atual no servidor antes de registrar uma nova movimentação.");if(b.status!==status)delete b.episodeId;b.status=status;b.profile=$("bed-profile").value;b.rn=rn;b.note=$("bed-note").value.trim();save()})
 $("profile-form").addEventListener("submit",e=>{
  e.preventDefault();
  const n=+$("profile-bed").value,b=S.beds.find(x=>x.n===n);
@@ -1843,7 +1855,7 @@ $("profile-form").addEventListener("submit",e=>{
  save();
  alert(`Perfil do RN no Leito ${pad(n)} alterado para ${newp}. O RN permaneceu no mesmo leito.`);
 })
-$("move-bed-form").addEventListener("submit",e=>{e.preventDefault();const o=+$("move-origin").value,t=+$("move-target").value;if(!o||!t||o===t)return alert("Selecione leitos diferentes.");const a=S.beds.find(x=>x.n===o),b=S.beds.find(x=>x.n===t);if(a.status!=="Ocupado")return alert("O leito de origem precisa estar ocupado.");if(!String(a.rn||"").trim())return alert("Identifique o RN no leito de origem antes de remanejar.");if(b.status!=="Livre")return alert("O leito de destino precisa estar livre.");const rn=a.rn,profile=a.profile;if(!window.confirm(`Confirmar remanejamento físico?\nRN: ${rn}\nOrigem: leito ${pad(o)}\nDestino: leito ${pad(t)} (Livre)\nPerfil preservado: ${profile}`))return;b.status="Ocupado";b.rn=rn;b.profile=profile;b.note=$("move-note").value.trim()||`Remanejado do leito ${o}`;a.status="Livre";a.rn="";a.note="";a.profile="Intensivo";S.bedMoves.push({when:nowBR(),origin:o,target:t,rn,profile,note:$("move-note").value.trim()});S.events.unshift({when:nowBR(),type:"Remanejamento físico de leito",bed:String(t),text:`RN remanejado fisicamente do leito ${o} para o leito ${t}, mantendo perfil ${profile}.`});$("move-note").value="";save();alert("Remanejamento físico registrado. O perfil assistencial do RN foi mantido.")})
+$("move-bed-form").addEventListener("submit",e=>{e.preventDefault();const o=+$("move-origin").value,t=+$("move-target").value;if(!o||!t||o===t)return alert("Selecione leitos diferentes.");const a=S.beds.find(x=>x.n===o),b=S.beds.find(x=>x.n===t);if(a.status!=="Ocupado")return alert("O leito de origem precisa estar ocupado.");if(!String(a.rn||"").trim())return alert("Identifique o RN no leito de origem antes de remanejar.");if(b.status!=="Livre")return alert("O leito de destino precisa estar livre.");if(SIASH_CLOUD.syncing||SIASH_CLOUD.conflict||[a,b].some(bed=>{const current=cloudBaseSnapshot?.beds?.find(item=>item.n===bed.n);return current?.status!==bed.status||current?.episodeId!==bed.episodeId;}))return alert("Confirme a ocupação no servidor antes de remanejar.");const rn=a.rn,profile=a.profile;if(!window.confirm(`Confirmar remanejamento físico?\nRN: ${rn}\nOrigem: leito ${pad(o)}\nDestino: leito ${pad(t)} (Livre)\nPerfil preservado: ${profile}`))return;b.status="Ocupado";b.rn=rn;if(a.episodeId)b.episodeId=a.episodeId;else delete b.episodeId;delete a.episodeId;b.profile=profile;b.note=$("move-note").value.trim()||`Remanejado do leito ${o}`;a.status="Livre";a.rn="";a.note="";a.profile="Intensivo";S.bedMoves.push({when:nowBR(),origin:o,target:t,rn,profile,note:$("move-note").value.trim()});S.events.unshift({when:nowBR(),type:"Remanejamento físico de leito",bed:String(t),text:`RN remanejado fisicamente do leito ${o} para o leito ${t}, mantendo perfil ${profile}.`});$("move-note").value="";save();alert("Remanejamento físico registrado. O perfil assistencial do RN foi mantido.")})
 $("mv-type").addEventListener("change",updateMovementFields)
 $("movement-form").addEventListener("submit",e=>{e.preventDefault();S.movements.push({when:nowBR(),type:$("mv-type").value,bedtype:$("mv-bedtype").value,context:$("mv-context").disabled?"":$("mv-context").value.trim(),note:$("mv-note").value.trim()});$("mv-note").value="";save()})
 $("care-save").addEventListener("click",()=>{const bed=$("care-bed").value;if(!bed)return alert("Selecione o leito.");const current=S.beds.find(x=>String(x.n)===String(bed));if(current?.status!=="Ocupado"||!String(current?.rn||"").trim())return alert("Selecione um leito ocupado com referência do episódio/RN.");const previous=structuredClone(S.care[bed]||null);if(previous?.episodeRn&&previous.episodeRn!==current.rn){alert("Mudança de ocupação detectada: SAE anterior permanece vinculada ao episódio anterior. Confira manualmente o histórico; nenhum estado será copiado.");return;}const next={sae:$("care-sae").value,evol:$("care-evol").value,multi:$("care-multi").value,updated:nowBR(),episodeRn:current?.rn||""};shiftAudit("care",{bed,episodeRn:current?.rn||"",previous,next});S.care[bed]=next;save()})

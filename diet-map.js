@@ -3,7 +3,7 @@
 const $d=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const dateNow=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
-const emptyRow=(n,rn="")=>({bed:n,rn,mode:"unica",milk1:"",vol1:"",milk2:"",vol2:"",interval:"",note:""});
+const emptyRow=(n,rn="",episodeId=null)=>({bed:n,rn,episodeId,mode:"unica",milk1:"",vol1:"",milk2:"",vol2:"",interval:"",note:""});
 const MILK_OPTIONS=["Neocate","Pregomim","Aptamil Pré","Aptamil 1","LHP"];
 const milkSelect=(i,k,value)=>{
  const current=String(value||"").trim();
@@ -12,7 +12,10 @@ const milkSelect=(i,k,value)=>{
 };
 const occupied=b=>b&&b.status==="Ocupado"&&String(b.rn||"").trim();
 const currentBed=n=>S.beds.find(b=>Number(b.n)===n);
-const rowsForBeds=()=>Array.from({length:10},(_,i)=>emptyRow(i+1,occupied(currentBed(i+1))?currentBed(i+1).rn:""));
+const currentRows=()=>Array.from({length:10},(_,i)=>{
+ const bed=currentBed(i+1);
+ return occupied(bed)?emptyRow(i+1,bed.rn.trim(),bed.episodeId??null):emptyRow(i+1);
+});
 const mapList=()=>Array.isArray(S.dietMaps)?S.dietMaps:[];
 let draft=null,loadedUser=null,loadedMap=null;
 const selected=()=>($d("diet-date")?.value||dateNow());
@@ -22,37 +25,29 @@ function load(){
  if(saved){draft=JSON.parse(JSON.stringify(saved));reconcileBeds();}
  else {
   const prior=mapList().filter(m=>m.date<date&&m.status==="emitido").sort((a,b)=>b.date.localeCompare(a.date))[0];
-  const base=prior?JSON.parse(JSON.stringify(prior.rows)):rowsForBeds();
-  draft={date,status:"rascunho",source:prior?.date||null,rows:base,author:"",checked:false};
-  draft.rows=Array.from({length:10},(_,i)=>{
-   const b=currentBed(i+1),r=draft.rows.find(x=>+x.bed===i+1)||emptyRow(i+1);
-   const current=occupied(b)?String(b.rn).trim():"";
-   if(!current||current!==String(r.rn||"").trim())return emptyRow(i+1,current);
-   return {...r,bed:i+1};
-  });
+  const rows=prior?JSON.parse(JSON.stringify(prior.rows)):currentRows();
+  draft={date,status:"rascunho",source:prior?.date||null,rows,author:"",checked:false};
  }
  reconcileBeds();
  render();
 }
-// Reconcilia o mapa em edição com a ocupação atual, preservando a dieta do mesmo RN ao mudar de leito.
+// A continuidade depende da identidade oficial da internação.
 function reconcileBeds(){
  if(!draft)return false;
  const original=draft.rows||[];
- const currentBeds=Array.from({length:10},(_,i)=>({bed:i+1,rn:occupied(currentBed(i+1))?String(currentBed(i+1).rn).trim():""}));
- const oldByRn=new Map();
- for(const r of original){
-  const key=String(r.rn||"").trim();
-  if(key)oldByRn.set(key,oldByRn.has(key)?null:r);
+ const current=currentRows();
+ const byEpisode=new Map();
+ for(const row of original){
+  const id=row.episodeId;
+  if(id)byEpisode.set(id,byEpisode.has(id)?null:row);
  }
- const ambiguous=new Set(currentBeds.filter(({rn},i)=>rn&&currentBeds.findIndex(b=>b.rn===rn)!==i).map(b=>b.rn));
- let changed=false;
- const next=currentBeds.map(({bed,rn})=>{
-  const old=original.find(r=>+r.bed===bed)||emptyRow(bed);
-  if(!rn||ambiguous.has(rn)){if(old.rn)changed=true;return emptyRow(bed);}
-  const same=String(old.rn||"").trim()===rn;
-  const source=same?old:(oldByRn.get(rn)||emptyRow(bed,rn));
-  if(!same||+source.bed!==bed)changed=true;
-  return {...source,bed,rn};
+ const next=current.map(row=>{
+  const source=row.episodeId&&byEpisode.get(row.episodeId);
+  return source&&source.rn===row.rn?{...source,bed:row.bed}:row;
+ });
+ const changed=next.some((row,i)=>{
+  const old=original[i];
+  return !old||!cloudStatesEqual({...old,episodeId:old.episodeId??null},row);
  });
  if(changed){
   draft.rows=next;
@@ -78,6 +73,7 @@ function read(){
  draft.checked=$d("diet-check").checked;
 }
 function validate(){
+ if(draft.rows.some(row=>row.rn&&!row.episodeId))return "Há leito ocupado sem internação confirmada no servidor. Confira com a equipe autorizada antes de emitir.";
  if(S.beds.filter(occupied).some(b=>!draft.rows.some(row=>row.bed===Number(b.n)&&row.rn===String(b.rn).trim())))return "Há identificação indisponível ou ambígua na ocupação. Confira os leitos.";
  if(!draft.author)return "Informe o responsável pela elaboração.";
  if(!draft.checked)return "Confirme a conferência com a prescrição vigente.";
@@ -97,7 +93,9 @@ function render(){
  $d("diet-source").textContent=draft.source?"Rascunho baseado no mapa emitido de "+draft.source+"; confira todas as prescrições.":"Mapa novo; confira todas as prescrições.";
  $d("diet-author").value=draft.author||"";
  $d("diet-check").checked=!!draft.checked;
- $d("diet-status").textContent=draft.status==="emitido"?"Mapa emitido — alterações exigem nova emissão":"Rascunho não emitido";
+ $d("diet-status").textContent=draft.rows.some(row=>row.rn&&!row.episodeId)
+  ?"Emissão bloqueada: internação sem identidade confirmada no servidor."
+  :draft.status==="emitido"?"Mapa emitido — alterações exigem nova emissão":"Rascunho não emitido";
  $d("diet-rows").innerHTML=draft.rows.map((r,i)=>{
  const field=(k,type="text",attrs="")=>'<input id="diet-'+i+'-'+k+'" type="'+type+'" value="'+esc(r[k])+'" '+attrs+'>';
  const sel='<select id="diet-'+i+'-mode">'+[["unica","Dieta única"],["transicao","Transição (preparos separados)"],["alternativa","Alternativas (uma ou outra)"]].map(([v,t])=>'<option value="'+v+'" '+(r.mode===v?"selected":"")+'>'+t+'</option>').join("")+'</select>';
@@ -125,12 +123,28 @@ function persist(emit=false){
  render();
  alert(emit?"Emissão registrada localmente. Aguarde a confirmação do servidor antes de imprimir.":"Rascunho registrado localmente. Confira a sincronização Cloud.");
 }
-function printMap(){
+async function printMap(){
  read();
+ if(reconcileBeds()){render();alert("A internação mudou. Confira e emita um novo mapa.");return;}
  if(draft.status!=="emitido"){alert("Emita o mapa antes de imprimir.");return;}
+ const user=SESSION.user;
  const current=mapList().find(m=>m.date===draft.date);
  if(!current||current.status!=="emitido"){alert("Mapa ainda não salvo.");return;}
  if(SIASH_CLOUD.enabled&&(SIASH_CLOUD.conflict||SIASH_CLOUD.syncing||cloudPending()||cloudBaseUser!==SESSION.user||!cloudStatesEqual(current,cloudBaseSnapshot?.dietMaps?.find(m=>m.date===current.date)))){alert("A sincronização Cloud está pendente. Confirme a sincronização antes de imprimir.");return;}
+ try{
+  const remote=await cloudJson("/api/state");
+  const remoteState=remote.payload?.state;
+  const official=remoteState?.dietMaps?.find(map=>map.date===current.date);
+  if(SESSION.user!==user||!SESSION.authenticated||draft.date!==current.date||
+     SIASH_CLOUD.syncing||SIASH_CLOUD.conflict||cloudPending()||
+     remote.revision!==SIASH_CLOUD.revision||!cloudStatesEqual(official,current)||
+     current.rows.some(row=>{
+      const bed=remoteState?.beds?.find(item=>item.n===row.bed);
+      return occupied(bed)?!row.episodeId||row.episodeId!==bed.episodeId:!!row.rn;
+     })){
+   alert("O estado central mudou. Atualize e confira a internação antes de imprimir.");return;
+  }
+ }catch{alert("Não foi possível verificar a internação no servidor.");return;}
  const lines=current.rows.map(r=>{
  const f1=r.milk1?esc(r.milk1)+" — "+esc(r.vol1)+" mL":"";
  const f2=r.mode==="transicao"&&r.milk2?esc(r.milk2)+" — "+esc(r.vol2)+" mL":"";

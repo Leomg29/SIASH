@@ -37,8 +37,11 @@ function validateDietMutation(previous={},next={},actor){
   const occupied=(Array.isArray(next.beds)?next.beds:[]).filter(bed=>bed?.status==="Ocupado");
   if(occupied.some(bed=>!hasValue(bed.rn))||new Set(occupied.map(bed=>bed.rn.trim())).size!==occupied.length)return "DIET_OCCUPANCY_AMBIGUOUS";
   for(const row of map.rows){
-   const expected=occupied.find(bed=>bed.n===row.bed)?.rn.trim()||"";
+   const bed=occupied.find(bed=>bed.n===row.bed);
+   const expected=bed?.rn.trim()||"";
    if(row.rn.trim()!==expected)return "DIET_OCCUPANCY_CHANGED";
+   if(bed&&!hasValue(bed.episodeId))return "DIET_EPISODE_UNCONFIRMED";
+   if((row.episodeId??null)!==(bed?.episodeId??null))return "DIET_EPISODE_CHANGED";
    const prescription=[row.milk1,row.milk2,row.vol1,row.vol2].some(hasValue);
    if(!prescription)continue;
    if(!expected||!hasValue(row.milk1)||!hasVolume(row.vol1))return "DIET_INVALID_PRESCRIPTION";

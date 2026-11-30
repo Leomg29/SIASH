@@ -477,9 +477,6 @@ app.put("/api/state",auth,async(req,res)=>{
       if(!valid){await client.query("ROLLBACK");return res.status(422).json({error:"LEGACY_DRAFT_RECOVERY_INVALID",message:"A recuperação só pode acrescentar lançamentos diários válidos e ainda ausentes na versão central."});}
       historyReason=JSON.stringify({action:"legacy-daily-recovery",baseRevision:current,recoveredDates:added.map(row=>row.date)});
     }
-    const {validateDietMutation}=require("./diet-map-integrity.cjs");
-    const dietError=validateDietMutation(cur.rows[0].payload?.state,payload.state||{},req.user.u);
-    if(dietError){await client.query("ROLLBACK");return res.status(422).json({error:dietError});}
     const docsVerdict=docsGuard.validateDocsMutation(cur.rows[0].payload?.state?.docs||[],payload?.state?.docs||[]);
     if(!docsVerdict.ok){await client.query("ROLLBACK");return res.status(422).json({error:docsVerdict.code});}
     const {validateShiftMutation,stampShiftMutation}=require("./shift-care-integrity.cjs");
@@ -490,6 +487,11 @@ app.put("/api/state",auth,async(req,res)=>{
     const {validateBedMovementMutation}=require("./bed-movement-integrity.cjs");
     const bedAudit=validateBedMovementMutation(cur.rows[0].payload,payload);
     if(!bedAudit.ok){await client.query("ROLLBACK");return res.status(422).json({error:bedAudit.code,path:bedAudit.path,message:"Integridade de leitos e movimentações: operação rejeitada; confira os dados sem modificar históricos."});}
+    const {stampDietEpisodes}=require("./diet-episode.cjs");
+    const dietEpisodeStamps=stampDietEpisodes(cur.rows[0].payload?.state,payload.state);
+    const {validateDietMutation}=require("./diet-map-integrity.cjs");
+    const dietError=validateDietMutation(cur.rows[0].payload?.state,payload.state||{},req.user.u);
+    if(dietError){await client.query("ROLLBACK");return res.status(422).json({error:dietError});}
     // Authoritative event identity and provenance are assigned only after integrity validation.
     const {stampNewEvents}=require("./bed-movement-integrity.cjs");
     const stamped=stampNewEvents(cur.rows[0].payload,payload,req.user.u);
@@ -549,7 +551,7 @@ app.put("/api/state",auth,async(req,res)=>{
     await client.query("INSERT INTO siash_state_history(payload,saved_by,reason) VALUES($1,$2,$3)",[cur.rows[0].payload,req.user.u,historyReason]);
     const updated=await client.query("UPDATE siash_state SET payload=$1,updated_at=NOW(),updated_by=$2,revision=revision+1 WHERE id=1 RETURNING revision,updated_at",[payload,req.user.u]);
     await client.query("COMMIT");
-    return res.json({ok:true,census_conference_stamps:newDaily.filter(d=>d?.censusConference&&!oldDaily.find(o=>o?.date===d.date)?.censusConference).map(d=>({date:d.date,conference:d.censusConference})),shift_event_stamps:shiftEventStamps,picc_event_stamps:piccEventStamps,bed_event_stamps:Object.fromEntries(["bedMoves","profileHistory","movements"].map(key=>[key,(payload.state?.[key]||[]).slice((cur.rows[0].payload?.state?.[key]||[]).length).map((event,i)=>({index:i+(cur.rows[0].payload?.state?.[key]||[]).length,event}))])),revision:Number(updated.rows[0].revision),updated_at:updated.rows[0].updated_at,pipa_cancellations:pipaAudit.events.map(e=>({index:e.index,cancelledAt:payload.state.pipa[e.index].cancelledAt,cancelledBy:req.user.u,cancelReason:payload.state.pipa[e.index].cancelReason}))});
+    return res.json({ok:true,diet_episode_stamps:dietEpisodeStamps,census_conference_stamps:newDaily.filter(d=>d?.censusConference&&!oldDaily.find(o=>o?.date===d.date)?.censusConference).map(d=>({date:d.date,conference:d.censusConference})),shift_event_stamps:shiftEventStamps,picc_event_stamps:piccEventStamps,bed_event_stamps:Object.fromEntries(["bedMoves","profileHistory","movements"].map(key=>[key,(payload.state?.[key]||[]).slice((cur.rows[0].payload?.state?.[key]||[]).length).map((event,i)=>({index:i+(cur.rows[0].payload?.state?.[key]||[]).length,event}))])),revision:Number(updated.rows[0].revision),updated_at:updated.rows[0].updated_at,pipa_cancellations:pipaAudit.events.map(e=>({index:e.index,cancelledAt:payload.state.pipa[e.index].cancelledAt,cancelledBy:req.user.u,cancelReason:payload.state.pipa[e.index].cancelReason}))});
   }catch(e){try{await client.query("ROLLBACK")}catch(_){}throw e}finally{client.release()}
 });
 // Complementary correction: append-only audit; never mutates an original PIPA row.
@@ -582,6 +584,10 @@ app.put("/api/state/init",auth,async(req,res)=>{
   const payload=req.body?.payload;
   if(!payload||typeof payload!=="object"||Array.isArray(payload))
     return res.status(400).json({error:"Estado inválido."});
+  // Legacy imports cannot establish a trusted active episode.
+  if(Array.isArray(payload.state?.beds)){
+    for(const bed of payload.state.beds)if(bed&&typeof bed==="object")delete bed.episodeId;
+  }
   // Inicialização atômica: dois usuários não podem criar simultaneamente o estado central.
   const created=await pool.query(
     "INSERT INTO siash_state(id,payload,updated_by) VALUES(1,$1,$2) ON CONFLICT (id) DO NOTHING RETURNING revision",

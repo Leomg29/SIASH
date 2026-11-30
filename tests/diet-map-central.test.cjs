@@ -6,11 +6,11 @@ const {setTimeout:delay}=require("node:timers/promises");
 const {validateDietMutation}=require("../diet-map-integrity.cjs");
 
 const makeRows=()=>Array.from({length:10},(_,i)=>({
- bed:i+1,rn:i===0?"SYNTH-1":"",mode:"unica",milk1:i===0?"LHP":"",vol1:i===0?"20":"",
+ bed:i+1,rn:i===0?"SYNTH-1":"",episodeId:i===0?"synthetic-episode":null,mode:"unica",milk1:i===0?"LHP":"",vol1:i===0?"20":"",
  milk2:"",vol2:"",interval:i===0?"3/3 h":"",note:""
 }));
 const sample=()=>({date:"2020-01-01",status:"emitido",rows:makeRows(),author:"Teste",checked:true,issuedBy:"synthetic",issuedAt:"2020-01-01T12:00:00Z"});
-const occupancy=[{n:1,rn:"SYNTH-1",status:"Ocupado"}];
+const occupancy=[{n:1,rn:"SYNTH-1",status:"Ocupado",episodeId:"synthetic-episode"}];
 
 test("Diet map rejects an unconfirmed issuer, changed occupancy and lost archive",()=>{
  const map=sample();
@@ -44,7 +44,7 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   const first=await browser.newPage();
   await first.goto(origin,{waitUntil:"domcontentloaded"});
   const state=await first.evaluate(()=>S);
-  state.beds[0]={...state.beds[0],status:"Ocupado",rn:"SYNTH-1"};
+  state.beds[0]={...state.beds[0],status:"Ocupado",rn:"SYNTH-1",episodeId:"synthetic-episode"};
   await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload",[{state}]);
   async function open(page,user){
    page.on("dialog",d=>d.accept());
@@ -74,6 +74,7 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   assert.match(await second.locator("#diet-status").innerText(),/Mapa emitido/);
   await second.evaluate(()=>{window.open=()=>({document:{write:html=>{window.syntheticPrint=html},close(){}},focus(){},print(){}});});
   await second.locator("#diet-print").click();
+  await second.waitForFunction(()=>Boolean(window.syntheticPrint));
   const print=await second.evaluate(()=>window.syntheticPrint);
   assert.match(print,/LHP \/ Pregomim — 20 mL/);
   assert.match(print,/Validade: 24 horas/);
@@ -131,9 +132,9 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   assert.equal(anonymous.status,401);
 
   await first.evaluate(()=>{
-   S.beds[0]={...S.beds[0],status:"Livre",rn:""};
-   S.beds[2]={...S.beds[2],status:"Ocupado",rn:"SYNTH-1"};
-   S.beds[0]={...S.beds[0],status:"Ocupado",rn:"SYNTH-NEW"};
+   const episodeId=S.beds[0].episodeId;
+   S.beds[2]={...S.beds[2],status:"Ocupado",rn:"SYNTH-1",episodeId};
+   S.beds[0]={...S.beds[0],status:"Ocupado",rn:"SYNTH-NEW",episodeId:"different-episode"};
    renderDietMap();
   });
   assert.equal(await first.locator("#diet-2-rn").inputValue(),"SYNTH-1");
@@ -158,6 +159,50 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   const central=await restarted.evaluate(()=>cloudJson("/api/state"));
   assert.equal(central.payload.state.dietMaps.filter(map=>map.date===mapDate).length,1);
   assert.deepEqual(central.payload.state.dietMapHistory,[stored]);
+  const transferred=await restarted.evaluate(async()=>{
+   const remote=await cloudJson("/api/state");
+   const state=remote.payload.state;
+   const from=state.beds[0],to=state.beds[2];
+   state.bedMoves.push({origin:from.n,target:to.n,rn:from.rn,profile:from.profile});
+   Object.assign(to,{status:"Ocupado",rn:from.rn,profile:from.profile,episodeId:"browser-claim"});
+   Object.assign(from,{status:"Livre",rn:""});
+   await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({base_revision:remote.revision,payload:remote.payload})});
+   return cloudJson("/api/state");
+  });
+  assert.equal(transferred.payload.state.beds[2].episodeId,"synthetic-episode");
+  assert.equal(transferred.payload.state.bedMoves.at(-1).episodeId,"synthetic-episode");
+  assert.equal(transferred.payload.state.beds[0].episodeId,undefined);
+  const result=await restarted.evaluate(async()=>{
+   const update=async edit=>{
+    const remote=await cloudJson("/api/state");edit(remote.payload.state);
+    return fetch("/api/state",{method:"PUT",headers:cloudHeaders({"Content-Type":"application/json"}),
+     body:JSON.stringify({base_revision:remote.revision,payload:remote.payload})});
+   };
+   const discharge=await update(state=>Object.assign(state.beds[2],{status:"Livre",rn:""}));
+   const admission=await update(state=>Object.assign(state.beds[0],{status:"Ocupado",rn:"SYNTH-1",episodeId:"synthetic-episode"}));
+   const obsolete=await update(state=>{
+    const old=state.dietMaps[0];
+    state.dietMaps.push({...old,date:"2099-01-01",status:"emitido",checked:true,issuedAt:new Date().toISOString(),issuedBy:SESSION.user});
+   });
+   return {discharge:discharge.status,admission:admission.status,obsolete:obsolete.status,
+    error:(await obsolete.json()).error,remote:await cloudJson("/api/state")};
+  });
+  assert.equal(result.discharge,200);
+  assert.equal(result.admission,200);
+  assert.equal(result.obsolete,422);
+  assert.equal(result.error,"DIET_EPISODE_CHANGED");
+  assert.match(result.remote.payload.state.beds[0].episodeId,/^[0-9a-f-]{36}$/);
+  assert.deepEqual(result.remote.payload.state.dietMaps,central.payload.state.dietMaps);
+  assert.deepEqual(result.remote.payload.state.dietMapHistory,[stored]);
+  await restarted.reload({waitUntil:"domcontentloaded"});
+  if(await restarted.locator("#login-btn").isVisible())await open(restarted,users[1]);
+  else await restarted.locator('[data-view="dietas"]').click();
+  await restarted.locator("#diet-date").fill(mapDate);
+  await restarted.locator("#diet-load").click();
+  assert.equal(await restarted.locator("#diet-0-rn").inputValue(),"SYNTH-1");
+  assert.equal(await restarted.locator("#diet-0-vol1").inputValue(),"");
+  assert.equal(await restarted.locator("#diet-0-milk1").inputValue(),"");
+
  }finally{
   await browser?.close();
   if(child.exitCode===null){const exited=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await exited;}
