@@ -59,3 +59,25 @@ consulte o estado central após restabelecer a conexão e confirme a ausência d
 registro antes de reapresentá-lo. No censo, use a contagem institucional da
 meia-noite, mesmo se a ocupação atual for diferente. A coordenação trata
 divergências e autoriza a retomada.
+
+## Encerramento e monitoramento no Render
+
+O Node recebe SIGTERM e SIGINT diretamente. Ele interrompe a aceitação de
+novas conexões HTTP, mantém as requisições já aceitas e fecha o pool após a
+drenagem. O prazo interno é 20 segundos, inferior ao padrão de 30 segundos
+documentado pelo Render. Valide a janela efetiva do serviço antes de publicar.
+Quando o prazo expira, a conexão é interrompida e a sessão PostgreSQL termina.
+O PostgreSQL preserva commits concluídos e reverte transações abertas.
+
+Se a confirmação de PUT se perder, preserve o rascunho e consulte a versão
+central. Compare a operação e a revisão antes de reenviar. Um reenvio com
+a revisão anterior recebe 409 quando o primeiro commit já avançou a revisão.
+As outras operações seguem os controles próprios de cada endpoint.
+
+Use o monitoramento TCP padrão do serviço para liveness. Use /api/health
+como diagnóstico de readiness da dependência, com 200 ou 503 sanitizado.
+Falhas do banco de 60 segundos podem provocar reinício de um processo
+saudável se o caminho HTTP for ativado no Render. Não aplique o Blueprint
+ao serviço existente como forma de alterar seu health check. A reversão
+operacional consiste em restaurar o caminho anterior em Settings e conferir
+o deploy Live. Preserve o banco ao reverter o código.

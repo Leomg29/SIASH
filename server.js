@@ -25,6 +25,12 @@ pool.on("error",()=>{
   console.warn("Conexão PostgreSQL ociosa encerrada; o pool poderá reconectar.");
 });
 
+let stopping=false;
+app.use((req,res,next)=>{
+ if(!stopping)return next();
+ res.set("Connection","close").status(503).json({ok:false});
+});
+
 app.use(express.json({ limit: "25mb" }));
 app.use(express.raw({ type: "application/octet-stream", limit: "40mb" }));
 
@@ -2282,4 +2288,48 @@ app.get("/api/census/late-requests/:protocol/events",auth,async(req,res)=>{
 app.use(express.static(__dirname,{extensions:["html"]}));
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"index.html")));
 
-initDb().then(async()=>{await reconcileMidnightCensus();app.listen(PORT,()=>console.log(`SIASH Cloud ativa na porta ${PORT}`));setInterval(()=>reconcileMidnightCensus().catch(err=>console.error("Falha no fechamento automático do censo:",err.message)),60000).unref();}).catch(e=>{console.error(e);process.exit(1)});
+const server=require("node:http").createServer(app);
+let censusTimer;
+let censusTask;
+const startup=(async()=>{
+ await initDb();
+ if(stopping)return;
+ await reconcileMidnightCensus();
+ if(stopping)return;
+ server.listen(PORT,()=>console.log(`SIASH Cloud ativa na porta ${PORT}`));
+ censusTimer=setInterval(()=>{
+  if(censusTask||stopping)return;
+  censusTask=reconcileMidnightCensus()
+   .catch(()=>console.error("Falha no fechamento automático do censo."))
+   .finally(()=>{censusTask=undefined;});
+ },60000).unref();
+})();
+startup.catch(()=>{
+ if(!stopping){console.error("Falha na inicialização do SIASH.");process.exit(1);}
+});
+
+async function shutdown(){
+ if(stopping)return;
+ stopping=true;
+ clearInterval(censusTimer);
+ const deadline=setTimeout(()=>{
+  server.closeAllConnections();
+  console.error("Prazo de encerramento do SIASH excedido.");
+  process.exit(1);
+ },20000);
+ try{
+  if(server.listening){
+   await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+  }
+  await startup.catch(()=>{});
+  await censusTask;
+  await pool.end();
+  process.exit(0);
+ }catch{
+  console.error("Falha no encerramento do SIASH.");
+  process.exit(1);
+ }finally{clearTimeout(deadline);}
+}
+
+process.on("SIGTERM",shutdown);
+process.on("SIGINT",shutdown);
