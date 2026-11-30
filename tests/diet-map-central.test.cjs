@@ -93,6 +93,59 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   const persisted=(await db.query("SELECT payload->'state' AS data FROM siash_state WHERE id=1")).rows[0].data;
   assert.equal(persisted.dietMaps[0].rows[0].note,"Primeira edição sintética");
   assert.deepEqual(persisted.dietMapHistory,[stored]);
+  const scenario="/api/state";
+  const stateUrl=origin+scenario;
+  const mapDate="2020-02-03";
+  const revision=(await db.query("SELECT revision FROM siash_state WHERE id=1")).rows[0].revision;
+  const args={date:mapDate,actor:users[0]};
+  const sendTake=()=>first.evaluate(async({date,actor})=>{
+   const remote=await cloudJson("/api/state");
+   const map=structuredClone(remote.payload.state.dietMaps[0]);
+   Object.assign(map,{date,checked:true,status:"emitido",issuedAt:new Date().toISOString(),issuedBy:actor});
+   remote.payload.state.dietMaps.push(map);
+   try{
+    await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:remote.payload,base_revision:remote.revision})});
+    return "ok";
+   }catch{return "lost";}
+  },args);
+  const beforeCommit=route=>route.request().method()==="PUT"?route.abort():route.continue();
+  await first.route(stateUrl,beforeCommit);
+  assert.equal(await sendTake(),"lost");
+  assert.equal((await db.query("SELECT revision FROM siash_state WHERE id=1")).rows[0].revision,revision);
+  await first.unroute(stateUrl,beforeCommit);
+
+  let successfulResponse=false;
+  const afterCommit=async route=>{
+   if(route.request().method()!=="PUT")return route.continue();
+   successfulResponse=(await route.fetch()).status()===200;
+   await route.abort();
+  };
+  await first.route(stateUrl,afterCommit);
+  assert.equal(await sendTake(),"lost");
+  assert.equal(successfulResponse,true);
+  await first.unroute(stateUrl,afterCommit);
+  const afterLoss=await first.evaluate(()=>cloudJson("/api/state"));
+  assert.equal(afterLoss.revision,Number(revision)+1);
+  assert.equal(afterLoss.payload.state.dietMaps.filter(map=>map.date===mapDate).length,1);
+  const anonymous=await fetch(stateUrl);
+  assert.equal(anonymous.status,401);
+
+  await first.evaluate(()=>{
+   S.beds[0]={...S.beds[0],status:"Livre",rn:""};
+   S.beds[2]={...S.beds[2],status:"Ocupado",rn:"SYNTH-1"};
+   S.beds[0]={...S.beds[0],status:"Ocupado",rn:"SYNTH-NEW"};
+   renderDietMap();
+  });
+  assert.equal(await first.locator("#diet-2-rn").inputValue(),"SYNTH-1");
+  assert.equal(await first.locator("#diet-2-vol1").inputValue(),"20");
+  assert.equal(await first.locator("#diet-0-rn").inputValue(),"SYNTH-NEW");
+  assert.equal(await first.locator("#diet-0-vol1").inputValue(),"");
+  await first.evaluate(()=>{
+   S.beds[2]={...S.beds[2],status:"Livre",rn:""};
+   renderDietMap();
+  });
+  assert.equal(await first.locator("#diet-2-rn").inputValue(),"");
+  assert.equal(await first.locator("#diet-2-vol1").inputValue(),"");
  }finally{
   await browser?.close();
   if(child.exitCode===null){const exited=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await exited;}

@@ -67,3 +67,5 @@ jobs:
         run: node --test tests/browser-isolated-e2e.test.cjs && node --test tests/browser-pr81-auth-census.test.cjs && node --test tests/census-late-browser-e2e.test.cjs && node --test tests/clinical-supervisor-browser-e2e.test.cjs && node --test tests/bed-movement-browser-e2e.test.cjs && node --test tests/picc-lifecycle-browser-e2e.test.cjs && node --test tests/pipa-browser-e2e.test.cjs && node --test tests/shift-care-browser-e2e.test.cjs && node --test tests/docs-governance-browser-e2e.test.cjs && node --test tests/pr102-ui-ai-click-e2e.test.cjs
       - name: Legacy draft recovery adversarial browser tests
         run: node --test tests/legacy-recovery-races.test.cjs
+      - name: Diet map central persistence and browser integrity
+        run: node --test tests/diet-map-central.test.cjs
