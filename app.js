@@ -192,6 +192,14 @@ async function cloudJson(url,opts={}){
  if(!res.ok){const err=new Error(data.error||`Erro Cloud ${res.status}`);err.status=res.status;err.conflict=!!data.conflict;throw err;}
  return data;
 }
+// Bound read-only reconciliation requests; never infer a PUT outcome from a timeout.
+async function cloudConflictRead(){
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),15000);
+ try{return await cloudJson("/api/state",{signal:controller.signal});}
+ catch(e){if(controller.signal.aborted)throw Error("Tempo de consulta excedido. Tente novamente.");throw e;}
+ finally{clearTimeout(timer);}
+}
 async function cloudHealth(){if(!SIASH_CLOUD.enabled)return {ok:false,local:true};try{return await cloudJson("/api/health")}catch(e){return {ok:false,error:e.message}}}
 async function cloudAuthenticate(username,password,bootstrap=false){
  if(!SIASH_CLOUD.enabled)throw new Error("Abra a SIASH pelo endereço Cloud (http/https), não pelo arquivo index.html.");
@@ -452,7 +460,7 @@ async function showCloudConflictPanel(){
  const confirm=document.getElementById("cloud-conflict-confirm");
  const resolutions=document.getElementById("cloud-conflict-resolutions");
  panel.hidden=false;
- if(close)close.onclick=()=>{panel.hidden=true};
+ if(close)close.onclick=()=>{if(!saving){panel.hidden=true;cloudConflictView++;}};
  let proposal=null;
  let consultation=0,saving=false;
  async function loadRemote(){
@@ -471,12 +479,13 @@ async function showCloudConflictPanel(){
    return;
   }
   const localGeneration=SIASH_CLOUD.editGeneration;
-  const sameView=()=>view===cloudConflictView&&request===consultation&&user===SESSION.user;
+  const token=SIASH_CLOUD.token;
+  const sameView=()=>view===cloudConflictView&&request===consultation&&user===SESSION.user&&token===SIASH_CLOUD.token&&!panel.hidden;
   const isCurrent=()=>sameView()&&SIASH_CLOUD.editGeneration===localGeneration&&cloudStatesEqual(pending,cloudPending());
   if(localEl)localEl.textContent=JSON.stringify(local,null,2);
   if(remoteEl)remoteEl.textContent="Consultando servidor...";
   try{
-   const remote=await cloudJson("/api/state");
+   const remote=await cloudConflictRead();
    if(!sameView())return;
    if(!remote.exists||!remote.payload?.state||!Number.isSafeInteger(remote.revision)||remote.revision<1)throw Error("Estado ou revisão inválidos");
    if(!isCurrent()){
@@ -629,7 +638,7 @@ async function showCloudConflictPanel(){
   }catch(e){
    if(!sameView())return;
    if(remoteEl)remoteEl.textContent="Consulta indisponível: "+e.message;
-   if(msg)msg.textContent="Sem conexão ou revisão válida. Rascunho preservado; reenvio bloqueado.";
+   if(msg)msg.textContent=e.status===401||e.status===403?"Sessão sem autorização. Entre novamente com o usuário responsável; rascunho preservado.":"Sem conexão ou revisão válida. Rascunho preservado; reenvio bloqueado.";
   }
  }
  if(refresh)refresh.onclick=loadRemote;
