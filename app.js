@@ -201,11 +201,17 @@ async function cloudJson(url,opts={}){
 }
 // Bound read-only reconciliation requests; never infer a PUT outcome from a timeout.
 async function cloudConflictRead(){
- const controller=new AbortController();
- const timer=setTimeout(()=>controller.abort(),15000);
- try{return await cloudJson("/api/state",{signal:controller.signal});}
- catch(e){if(controller.signal.aborted)throw Error("Tempo de consulta excedido. Tente novamente.");throw e;}
- finally{clearTimeout(timer);}
+ const controller=typeof AbortController==="function"?new AbortController():null;
+ let timer;
+ try{
+  const deadline=new Promise((_,reject)=>{
+   timer=setTimeout(()=>{
+    reject(Error("Tempo de consulta excedido. Tente novamente."));
+    controller?.abort();
+   },15000);
+  });
+  return await Promise.race([cloudJson("/api/state",controller?{signal:controller.signal}:{}),deadline]);
+ }finally{clearTimeout(timer);}
 }
 async function cloudHealth(){if(!SIASH_CLOUD.enabled)return {ok:false,local:true};try{return await cloudJson("/api/health")}catch(e){return {ok:false,error:e.message}}}
 async function cloudAuthenticate(username,password,bootstrap=false){
