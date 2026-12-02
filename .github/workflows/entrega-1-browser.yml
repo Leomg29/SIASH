@@ -8,7 +8,7 @@ permissions:
 jobs:
   browser:
     if: github.ref == 'refs/heads/test/entrega-1-browser'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
       postgres:
