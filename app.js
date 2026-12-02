@@ -462,7 +462,7 @@ async function showCloudConflictPanel(){
   if(resolutions)resolutions.replaceChildren();
   let pending;
   try{pending=cloudPending({strict:true});}
-  catch(e){if(msg)msg.textContent=e.message;return;}
+  catch(e){if(remoteEl)remoteEl.textContent="Consulta indisponível. Rascunho não alterado.";if(localEl)localEl.textContent="";if(msg)msg.textContent=e.message;return;}
   const user=SESSION.user,local=pending?.state||S;
   if(pending&&pending.user!==user){
    if(localEl)localEl.textContent="";
@@ -480,6 +480,7 @@ async function showCloudConflictPanel(){
    if(!sameView())return;
    if(!remote.exists||!remote.payload?.state||!Number.isSafeInteger(remote.revision)||remote.revision<1)throw Error("Estado ou revisão inválidos");
    if(!isCurrent()){
+    if(remoteEl)remoteEl.textContent="Consulta desatualizada. Consulte novamente o servidor.";
     if(msg)msg.textContent="O rascunho mudou. Consulte novamente a versão atual do servidor.";
     return;
    }
