@@ -61,7 +61,7 @@
     <div class="clock-box"><strong id="clock-date">--/--/----</strong><span id="clock-time">--:--:--</span><small id="shift-label">Turno</small></div>
     <button id="change-password-open" type="button" class="secondary">Alterar minha senha</button><div class="status-pill">Sistema operacional</div>
   </div>
-<span id="cloud-status" class="cloud-status">Cloud: aguardando login</span></header>
+<span id="cloud-status" role="status" aria-live="polite" class="cloud-status">Cloud: aguardando login</span><span id="cloud-review-message" role="status" hidden></span><button id="cloud-review" type="button" hidden>Revisar sincronização</button></header>
 
 <section id="change-password-panel" class="panel hidden" aria-label="Alterar minha senha">
  <h3>Alterar minha senha</h3>

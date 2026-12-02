@@ -77,7 +77,11 @@ test('Chromium real: dois plantoes, 409, resolucao e persistencia apos reload',{
   await night.evaluate(()=>{S.beds[0].patient='RN-NOTURNO';scheduleCloudSave()});
   await night.waitForFunction(()=>SIASH_CLOUD.revision===2,null,{timeout:10000});
   await day.evaluate(()=>{S.beds[0].patient='RN-DIURNO';scheduleCloudSave()});
+  await day.waitForFunction(()=>SIASH_CLOUD.conflict,null,{timeout:15000});
+  assert.equal(await day.locator('#cloud-conflict-panel').isVisible(),false);
+  await day.locator('#cloud-review').click();
   await day.locator('#cloud-conflict-panel').waitFor({state:'visible',timeout:15000});
+  await day.locator('#cloud-conflict-remote').filter({hasText:'RN-NOTURNO'}).waitFor();
   assert.match(await day.locator('#cloud-conflict-local').innerText(),/RN-DIURNO/);
   assert.match(await day.locator('#cloud-conflict-remote').innerText(),/RN-NOTURNO/);
   assert.equal(await day.evaluate(()=>S.beds[0].patient),'RN-DIURNO');

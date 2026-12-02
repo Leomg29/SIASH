@@ -327,6 +327,8 @@ test('DOM clinico: HTTP 409 preserva formulario e apresenta comparacao local/rem
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
  assert.equal(h.eval('S.beds[0].patient'),'RN-LOCAL');
  assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).state.beds[0].patient,'RN-LOCAL');
+ assert.equal(elements.get('cloud-conflict-panel').hidden,true);
+ await h.eval('showCloudConflictPanel()');
  assert.equal(elements.get('cloud-conflict-panel').hidden,false);
  assert.match(elements.get('cloud-conflict-local').textContent,/RN-LOCAL/);
  assert.match(elements.get('cloud-conflict-remote').textContent,/RN-SERVIDOR/);
