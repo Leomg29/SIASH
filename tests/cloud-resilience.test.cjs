@@ -29,6 +29,26 @@ function harness({responses=[],initialPending=null}={}){
   async function tick(){const fn=timers.shift();assert.ok(fn,'Nenhum timer agendado');await fn();await new Promise(resolve=>setImmediate(resolve));}
   return {context,data,requests,status,tick,eval:code=>vm.runInContext(code,context)};
 }
+test('consulta com deadline funciona sem AbortController e rejeita resposta tardia',async()=>{
+ const h=harness();
+ let release;
+ h.context.fetch=()=>new Promise(resolve=>{release=resolve});
+ const read=h.eval('cloudConflictRead()');
+ const rejected=assert.rejects(read,/Tempo de consulta excedido/);
+ await h.tick();
+ await rejected;
+ release({ok:true,status:200,json:async()=>({revision:2})});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.eval('SIASH_CLOUD.revision'),1);
+});
+test('identidade semântica ignora apenas metadados externos',()=>{
+ const h=harness();
+ assert.equal(h.eval('cloudDraftContentEqual({user:"u",state:{date:"a"},updatedAt:"1",reason:"a"},{user:"u",state:{date:"a"},updatedAt:"2",reason:"b"})'),true);
+ assert.equal(h.eval('cloudDraftContentEqual({user:"u",state:{updatedAt:"1"}},{user:"u",state:{updatedAt:"2"}})'),false);
+ for(const key of ['user','revision','baseRevision','baseState','state']){
+  assert.equal(h.eval('cloudDraftContentEqual({'+key+':1},{'+key+':2})'),false);
+ }
+});
 test('rascunho é persistido antes da primeira requisição',async()=>{
  const h=harness({responses:[{status:200,body:{revision:2}}]});
  h.eval('scheduleCloudSave()');
