@@ -145,6 +145,13 @@ function cloudStatesEqual(a,b){
  if(Array.isArray(a))return a.length===b.length&&a.every((v,i)=>cloudStatesEqual(v,b[i]));
  const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.prototype.hasOwnProperty.call(b,k)&&cloudStatesEqual(a[k],b[k]));
 }
+// Only envelope bookkeeping is ignored; nested clinical timestamps remain significant.
+function cloudDraftContentEqual(a,b){
+ if(!a||!b)return a===b;
+ const {updatedAt:at,reason:ar,...left}=a;
+ const {updatedAt:bt,reason:br,...right}=b;
+ return cloudStatesEqual(left,right);
+}
 function cloudDraftDifferenceSummary(local,remote){
  const keys=[...new Set([...Object.keys(local||{}),...Object.keys(remote||{})])].sort();
  return keys.filter(k=>!cloudStatesEqual(local?.[k],remote?.[k])).map(k=>{
@@ -481,7 +488,7 @@ async function showCloudConflictPanel(){
   const localGeneration=SIASH_CLOUD.editGeneration;
   const token=SIASH_CLOUD.token;
   const sameView=()=>view===cloudConflictView&&request===consultation&&user===SESSION.user&&token===SIASH_CLOUD.token&&!panel.hidden;
-  const isCurrent=()=>sameView()&&SIASH_CLOUD.editGeneration===localGeneration&&cloudStatesEqual(pending,cloudPending());
+  const isCurrent=()=>sameView()&&SIASH_CLOUD.editGeneration===localGeneration&&cloudDraftContentEqual(pending,cloudPending());
   if(localEl)localEl.textContent=JSON.stringify(local,null,2);
   if(remoteEl)remoteEl.textContent="Consultando servidor...";
   try{
