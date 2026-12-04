@@ -18,6 +18,7 @@ test("PR98 PostgreSQL: PIPA legacy immutability, 409, 422 and append-only rectif
   const legacy={month:"2024-02",city:"Ibiaí",qty:2,note:"Legado sem UUID ou data",updated:"2024"};
   const dated={id:"pipa-pr98-dated",date:"2026-11-20",month:"2026-11",city:"Pirapora",qty:1,postDischargeConfirmed:true,updated:"20/11/2026"};
   const payload={state:{beds,bedMoves:[],profileHistory:[],movements:[],daily:[],picc:[],piccEvents:[],pipa:[legacy,dated]},security:{},schema:"pr98-ci"};
+  await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING",[payload]);
   await db.query("UPDATE siash_state SET payload=$1,revision=1 WHERE id=1",[payload]);
   const history=Number((await db.query("SELECT COUNT(*) n FROM siash_state_history")).rows[0].n);
   const cancellation=Number((await db.query("SELECT COUNT(*) n FROM siash_pipa_cancellation_audit")).rows[0].n);

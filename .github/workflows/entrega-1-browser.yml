@@ -77,7 +77,30 @@ jobs:
           run_check syntax-browser node --check tests/browser-entrega1-same-context.test.cjs
           run_check specific node --test tests/init-no-modal.test.cjs
           run_check chromium node --test tests/browser-entrega1-same-context.test.cjs
-          run_check full node --test --test-concurrency=1 tests/*.test.cjs
+          full_serial() {
+            local file code=0 tests=0 pass=0 fail=0 skipped=0 count=0 log key n
+            export LC_ALL=C
+            for file in tests/*.test.cjs; do
+              count=$((count+1))
+              echo "FILE $file"
+              psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci' || return 1
+              log="evidence/$(basename "$file").tap"
+              node --test --test-concurrency=1 "$file" > "$log" 2>&1 || code=1
+              cat "$log"
+              for key in tests pass fail skipped; do
+                n=$(awk -v k="$key" '$1=="#" && $2==k {v=$3} END {if(v=="") exit 1; print v}' "$log") || return 1
+                case "$key" in
+                  tests) tests=$((tests+n));;
+                  pass) pass=$((pass+n));;
+                  fail) fail=$((fail+n));;
+                  skipped) skipped=$((skipped+n));;
+                esac
+              done
+            done
+            printf '# files %s\n# tests %s\n# pass %s\n# fail %s\n# skipped %s\n' "$count" "$tests" "$pass" "$fail" "$skipped"
+            [ "$count" -eq 54 ] && [ "$fail" -eq 0 ] && [ "$skipped" -eq 0 ] && [ "$code" -eq 0 ]
+          }
+          run_check full full_serial
           exit "$failed"
       - uses: actions/upload-artifact@v4
         if: always()

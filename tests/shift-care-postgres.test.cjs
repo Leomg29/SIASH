@@ -20,6 +20,7 @@ test("PR99 PostgreSQL: immutable shift/checklist/SAE, 409, 422, official stamps 
   const legacyEvent={text:"Histórico anterior sem UUID",when:"01/01/2024"};
   const state={beds,bedMoves:[],profileHistory:[],movements:[],daily:[],picc:[],piccEvents:[],pipa:[],shiftId,shiftClosed:false,events:[legacyEvent],checklist:[{text:"Receber plantão",status:"Pendente"}],care:{"1":{sae:"Pendente",episodeRn:"RN-A"}},shiftHistory:[],checklistHistory:[],careHistory:[],shiftEvents:[],pending:[{text:"Conferência legada de materiais",bed:"Leito 02",priority:"Alta",done:false}]};
   const payload={state,security:{},schema:"pr99-ci"};
+  await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING",[payload]);
   await db.query("UPDATE siash_state SET payload=$1,revision=1 WHERE id=1",[payload]);
   const historyBefore=Number((await db.query("SELECT COUNT(*) n FROM siash_state_history")).rows[0].n);
   const removal=clone(payload);removal.state.events=[];assert.equal((await put(removal,1)).status,422);

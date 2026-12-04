@@ -110,6 +110,7 @@ test("Chromium: recupera lançamento legado individual sem substituir o censo ce
    localStorage.setItem(SIASH_PENDING_KEY,JSON.stringify({user,state:local}));
    await cloudLoadAfterLogin();
   },{user,token,local});
+  await page.locator("#cloud-review").click();
   const confirm=page.locator("#cloud-conflict-confirm");
   const record=page.locator("#cloud-conflict-resolutions label").filter({hasText:localDate});
   await record.locator("select").selectOption("local",{timeout:10000});
@@ -329,6 +330,7 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
     await context.close();context=null;
     await launch();
     await login(users[0]);
+    await tab.locator("#cloud-review").click();
     const choice=tab.locator("#cloud-conflict-resolutions label").filter({hasText:ownDate}).locator("select");
     await choice.selectOption("local");
     await tab.locator("#cloud-conflict-confirm").click();

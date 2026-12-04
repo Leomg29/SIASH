@@ -23,8 +23,11 @@ test('Chromium real: dois plantoes, 409, resolucao e persistencia apos reload',{
    if(i===149)throw Error('Server startup: '+logs);
    await delay(100);
   }
+  const setup=await fetch(URL+'/api/bootstrap',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'siash_ci_owner',password:'isolated-only-password'})});
+  assert.equal(setup.status,200);
   const bootstrap=await fetch(URL+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'siash_ci_owner',password:'isolated-only-password'})});
   assert.equal(bootstrap.status,200);const token=(await bootstrap.json()).token;
+  await pool.query('INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING',[{state:initial,security:{}}]);
   await pool.query('UPDATE siash_state SET payload=$1,revision=1 WHERE id=1',[{state:initial,security:{}}]);
   browser=await chromium.launch({headless:true});
   const a=await browser.newContext(),b=await browser.newContext();

@@ -262,6 +262,7 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
    await context.close();context=null;
    await openBrowser();
    await login(user);
+   await page.locator("#cloud-review").click();
    await page.locator("#cloud-conflict-resolutions label").filter({hasText:"synthetic-pipa"}).waitFor();
    assert.deepEqual((await pending()).state,local);
    assert.equal(await choice(date).count(),0);
