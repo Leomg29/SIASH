@@ -95,3 +95,19 @@ test("legacy configuration remains operational and invalid configuration is reje
  assert.throws(()=>censusReminderPolicy({mode:"unknown"}));
  assert.throws(()=>censusReminderPolicy({startDate:"2026-02-30"}));
 });
+
+test("census display distinguishes missing count from explicit zero and current occupancy",()=>{
+ const fs=require("node:fs"),vm=require("node:vm"),path=require("node:path");
+ const source=fs.readFileSync(path.join(__dirname,"../app.js"),"utf8");
+ const code=source.slice(source.indexOf("function renderCensusConference("),source.indexOf("function renderDaily("));
+ for(const raw of [undefined,null,"",false,-1,11,1.5,0,7,"7"]){
+  const elements=new Map(),S={daily:[{date:"2026-12-04",internados:raw}],beds:[{status:"Ocupado"},{status:"Livre"},{status:"Ocupado"}]};
+  const before=JSON.stringify(S),ctx={S,dateBR:x=>x,$:id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id)}};
+  vm.runInNewContext(code+';renderCensusConference("2026-12-04")',ctx);
+  const valid=[0,7,"7"].includes(raw);
+  assert.equal(elements.get("census-daily-count").textContent,valid?Number(raw):"—");
+  assert.equal(elements.get("census-beds-occupied").textContent,2);
+  assert.equal(elements.get("census-difference").textContent,valid?(2-Number(raw)>0?"+":"")+(2-Number(raw)):"—");
+  assert.equal(JSON.stringify(S),before);
+ }
+});

@@ -1101,7 +1101,15 @@ function renderCensusConference(date){
    status.textContent="Sem lançamento para "+dateBR(date)+". O mapa de leitos atual não substitui o censo fechado à meia-noite.";
    return;
  }
- const census=Number(daily.internados)||0;
+ const raw=daily.internados;
+ const valid=(typeof raw==="number"||typeof raw==="string"&&/^(0|[1-9]|10)$/.test(raw))&&Number.isSafeInteger(Number(raw))&&Number(raw)>=0&&Number(raw)<=10;
+ if(!valid){
+   count.textContent="—";difference.textContent="—";
+   status.textContent="Contagem não informada ou inválida. Confira o lançamento.";
+   const closure=$("census-closure-status");if(closure)closure.textContent="Conferência não verificável.";
+   return;
+ }
+ const census=Number(raw);
  const closure=$("census-closure-status");
  if(closure){
    const record=daily.censusConference;
@@ -1114,9 +1122,7 @@ function renderCensusConference(date){
  count.textContent=census;
  const delta=occupied-census;
  difference.textContent=(delta>0?"+":"")+delta;
- status.textContent=delta===0
-   ?"Totais coincidem numericamente. Confirme o horário de referência antes de validar o fechamento."
-   :"Divergência de "+Math.abs(delta)+" RN(s) entre o lançamento de "+dateBR(date)+" e o mapa atual. Confira admissões, altas e horário; nenhum dado foi alterado automaticamente.";
+ status.textContent="Comparação informativa: o mapa atual não representa necessariamente a ocupação à meia-noite.";
 }
 function renderDaily(){const date=$("d-date").value||todayISO();if(!$("d-date").value)$("d-date").value=date;const m=monthOf(date),c=monthStats(m);$("competence-label").textContent="Competência "+m.split("-").reverse().join("/");if($("d-picc-month"))$("d-picc-month").textContent=c.picc;$("d-pipa").value=pipaCountOn(date);const pipaAudit=pipaDailyAudit(date),pipaNote=$("d-pipa-audit");if(pipaNote)pipaNote.textContent=pipaAudit.legacy?`Registro diário legado: ${pipaAudit.legacy}. PIPA datado: ${pipaAudit.dated}. Valores não somados automaticamente; conferir possível duplicidade.`:"Encaminhamentos datados do PIPA. Registros antigos sem data permanecem preservados.";$("d-hypothermia").value=thermalCount(date,"Hipotermia");$("d-hyperthermia").value=thermalCount(date,"Hipertermia");renderThermalEvents(date);renderCensusConference(date);$("d-kpi-pd").textContent=c.pd;$("d-kpi-ld").textContent=c.ld;$("d-kpi-occ").textContent=fmt(c.occ,1)+"%";$("d-kpi-outs").textContent=c.outs;$("d-kpi-los").textContent=c.los!==null?fmt(c.los,1)+" d":"—";$("d-kpi-days").textContent=c.days;if($("d-kpi-vm-current"))$("d-kpi-vm-current").textContent=c.vmCurrent;if($("d-kpi-vm-days"))$("d-kpi-vm-days").textContent=c.vmDays;$("daily-table").innerHTML=[...c.rows].sort((a,b)=>b.date.localeCompare(a.date)).map(r=>`<tr><td>${dateBR(r.date)}</td><td>${r.internados}</td><td>${r.admissoes}</td><td>${r.altas}</td><td>${r.transferencias}</td><td>${r.obitos}</td><td>${pipaDailyAudit(r.date).hasDated?`${pipaDailyAudit(r.date).dated} (datado)${pipaDailyAudit(r.date).legacy?` / ${pipaDailyAudit(r.date).legacy} (legado, conferir)`:""}`:`${pipaDailyAudit(r.date).legacy} (legado)`}</td><td>${(+r.altaCanguru||0)+(+r.canguru||0)}</td><td>${piccInsertedOn(r.date)}</td><td>${r.pezinho}</td><td>${+r.intub||0}</td><td>${+r.vm||0}</td><td>${+r.extubProg||0}</td><td>${+r.extub||0}</td><td><button class="ghost" onclick="deleteDaily('${r.date}')">Excluir</button></td></tr>`).join("")||'<tr><td colspan="15">Nenhum lançamento.</td></tr>'}
 function renderThermalEvents(date){
