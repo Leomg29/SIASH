@@ -20,9 +20,9 @@ function censusAttention({now=new Date(),officiallyClosed=false}={}){
  return {...window,attention:window.phase==="confirmation"?"open":"none"};
 }
 // Deployment configuration is authoritative; no clinical state is modified.
-function censusReminderPolicy({mode="operational",startDate,referenceDate,now=new Date()}={}){
- if(mode==="development")return {mode,remindersEnabled:false,reason:"development"};
- if(mode!=="operational")throw new TypeError("Modo do censo inválido");
+function censusReminderPolicy({mode="development",startDate,referenceDate,now=new Date()}={}){
+ if(mode!=="operational")return {mode:"development",remindersEnabled:false,reason:"development"};
+ if(startDate===undefined||startDate==="")return {mode,remindersEnabled:false,reason:"before_activation",startDate:null};
  if(startDate!==undefined&&startDate!==""){
   if(typeof startDate!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!Number.isFinite(Date.parse(startDate+"T00:00:00Z"))||new Date(startDate+"T00:00:00Z").toISOString().slice(0,10)!==startDate)throw new TypeError("Data de ativação inválida");
   if(dateInBrazil(now)<startDate||referenceDate<startDate)return {mode,remindersEnabled:false,reason:"before_activation",startDate};

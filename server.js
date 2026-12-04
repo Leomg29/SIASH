@@ -358,7 +358,7 @@ app.get("/api/census/window-status",auth,async(req,res)=>{
   const decision=decideMidnightClosure({daily,referenceDate:window.referenceDate,now});
   const officiallyClosed=decision.status==="manual";
   const attention=censusAttention({now,officiallyClosed});
-  const policy=censusReminderPolicy({mode:process.env.SIASH_CENSUS_MODE||"operational",startDate:process.env.SIASH_CENSUS_START_DATE,referenceDate:attention.referenceDate,now});
+  const policy=censusReminderPolicy({mode:process.env.SIASH_CENSUS_MODE,startDate:process.env.SIASH_CENSUS_START_DATE,referenceDate:attention.referenceDate,now});
   res.json({...attention,...policy,serverTime:now.toISOString(),clinicalStatus:decision.status,informationalOnly:true});
  }catch(err){res.status(503).json({status:"unavailable",error:"Não foi possível verificar a janela do censo."})}
 });

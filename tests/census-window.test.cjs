@@ -87,13 +87,13 @@ test("activation excludes historical references and preserves midnight boundary"
  const startDate="2026-12-04";
  for(const [day,time,expected] of [["2026-12-03","23:55:00",false],["2026-12-04","00:05:00",false],["2026-12-04","23:55:00",true],["2026-12-05","00:05:00",true]]){
   const now=at(day,time),w=censusAttention({now});
-  assert.equal(censusReminderPolicy({startDate,referenceDate:w.referenceDate,now}).remindersEnabled,expected);
+  assert.equal(censusReminderPolicy({mode:"operational",startDate,referenceDate:w.referenceDate,now}).remindersEnabled,expected);
  }
 });
-test("legacy configuration remains operational and invalid configuration is rejected",()=>{
- assert.equal(censusReminderPolicy().remindersEnabled,true);
- assert.throws(()=>censusReminderPolicy({mode:"unknown"}));
- assert.throws(()=>censusReminderPolicy({startDate:"2026-02-30"}));
+test("default and invalid modes suppress reminders; invalid operational date is rejected",()=>{
+ assert.deepEqual(censusReminderPolicy(),{mode:"development",remindersEnabled:false,reason:"development"});
+ assert.deepEqual(censusReminderPolicy({mode:"unknown"}),{mode:"development",remindersEnabled:false,reason:"development"});
+ assert.throws(()=>censusReminderPolicy({mode:"operational",startDate:"2026-02-30"}));
 });
 
 test("census display distinguishes missing count from explicit zero and current occupancy",()=>{
@@ -110,4 +110,12 @@ test("census display distinguishes missing count from explicit zero and current 
   assert.equal(elements.get("census-difference").textContent,valid?(2-Number(raw)>0?"+":"")+(2-Number(raw)):"—");
   assert.equal(JSON.stringify(S),before);
  }
+});
+
+test("only exact operational mode with official start enables reminders",()=>{
+ const now=at("2026-12-05","00:05:00"),referenceDate="2026-12-04",startDate="2026-12-04";
+ for(const mode of [undefined,"","OPERATIONAL"," operational",null])assert.equal(censusReminderPolicy({mode,startDate,referenceDate,now}).remindersEnabled,false);
+ assert.equal(censusReminderPolicy({mode:"operational",referenceDate,now}).remindersEnabled,false);
+ assert.equal(censusReminderPolicy({mode:"operational",startDate,referenceDate,now}).remindersEnabled,true);
+ assert.equal(censusReminderPolicy({mode:"operational",startDate,referenceDate:"2026-12-03",now}).remindersEnabled,false);
 });
