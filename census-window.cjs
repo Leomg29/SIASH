@@ -19,6 +19,16 @@ function censusAttention({now=new Date(),officiallyClosed=false}={}){
  if(window.phase==="confirmation"&&Number(clockParts(now).minute)>=5)return {...window,attention:"warning"};
  return {...window,attention:window.phase==="confirmation"?"open":"none"};
 }
+// Deployment configuration is authoritative; no clinical state is modified.
+function censusReminderPolicy({mode="development",startDate,referenceDate,now=new Date()}={}){
+ if(mode!=="operational")return {mode:"development",remindersEnabled:false,reason:"development"};
+ if(startDate===undefined||startDate==="")return {mode,remindersEnabled:false,reason:"before_activation",startDate:null};
+ if(startDate!==undefined&&startDate!==""){
+  if(typeof startDate!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||!Number.isFinite(Date.parse(startDate+"T00:00:00Z"))||new Date(startDate+"T00:00:00Z").toISOString().slice(0,10)!==startDate)throw new TypeError("Data de ativação inválida");
+  if(dateInBrazil(now)<startDate||referenceDate<startDate)return {mode,remindersEnabled:false,reason:"before_activation",startDate};
+ }
+ return {mode,remindersEnabled:true,startDate:startDate||null};
+}
 function effectiveAdmissionDate({effectiveAt,recordedAt}){
  if(typeof effectiveAt!=="string"||!/(Z|[+-]\d{2}:\d{2})$/.test(effectiveAt))throw new TypeError("Data/hora efetiva deve conter fuso horário");
  const effective=new Date(effectiveAt);
@@ -42,4 +52,4 @@ function validateConferenceMutation({before,after,referenceDate,now=new Date()})
  if(newRecord.referenceDate!==referenceDate||!Number.isSafeInteger(newRecord.count)||newRecord.count<0||newRecord.count>10||!Number.isSafeInteger(after.internados)||newRecord.count!==after.internados||!String(newRecord.responsible||"").trim())return {ok:false,code:"CENSUS_CONFERENCE_INVALID",reason:"Data, contagem ou responsável inválidos."};
  return {ok:true,changed:true};
 }
-module.exports={censusWindow,censusAttention,effectiveAdmissionDate,validateConferenceMutation};
+module.exports={censusReminderPolicy,censusWindow,censusAttention,effectiveAdmissionDate,validateConferenceMutation};
