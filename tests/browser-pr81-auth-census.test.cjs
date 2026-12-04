@@ -7,7 +7,7 @@ const isolated=process.env.SIASH_ISOLATED_CI==='1';
 test('Chromium PR81: login limpo, troca de senha e alerta de admissão no censo',{timeout:90000,skip:!isolated},async()=>{
  const {Pool}=require('pg'),{chromium}=require('playwright'),bcrypt=require('bcryptjs');
  const port=18782,url='http://127.0.0.1:'+port,db=new Pool({connectionString:process.env.DATABASE_URL,ssl:false});
- const child=spawn(process.execPath,['server.js'],{env:{...process.env,PORT:String(port),PGSSLMODE:'disable',JWT_SECRET:'siash-pr81-chromium-test-secret-32-chars'},stdio:'pipe'});
+ const child=spawn(process.execPath,['server.js'],{env:{...process.env,PORT:String(port),PGSSLMODE:'disable',SIASH_CENSUS_MODE:'operational',SIASH_CENSUS_START_DATE:'2000-01-01',JWT_SECRET:'siash-pr81-chromium-test-secret-32-chars'},stdio:'pipe'});
  let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
  let browser;
  try{

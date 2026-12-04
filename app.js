@@ -966,6 +966,12 @@ async function refreshMidnightCensusStatus(){
   const selected=$("d-date")?.value||todayISO();
   const context=selected===data.referenceDate?"":" Selecione "+ref+" no lançamento diário para conferir.";
   const pending=data.attention==="overdue",warning=data.attention==="warning";
+  if(data.remindersEnabled===false){
+   if(attention)attention.classList.add("hidden");
+   lateCensusSetStatus({...data,attention:"none"});
+   el.textContent=data.mode==="development"?"Modo de testes — lembretes do censo desativados. Lançamentos e conferências continuam disponíveis.":"Lembretes disponíveis a partir da referência de ativação oficial.";
+   el.style.color="";return;
+  }
   if(attention){attention.classList.toggle("hidden",!pending&&!warning);attention.disabled=false;attention.setAttribute("aria-label","Lembrete informativo de conferência do censo");}
   lateCensusSetStatus(data);
   if(pending){el.textContent="LEMBRETE — Censo de "+ref+" ainda não conferido. Registre quando possível; as demais funções continuam disponíveis."+context;el.style.color="#b45309";}
