@@ -60,3 +60,47 @@ test("resposta atrasada preserva edição",async()=>{
 test("rascunho de outro profissional não é consultado",async()=>{
  const h=harness({initialPending:draft(undefined,{user:"outro"})});await h.eval("recoverCloudPending()");assert.equal(h.requests.length,0);assert.ok(h.data.has("siash_cloud_pending_v1"));
 });
+
+test("risco 1: Chromium real offline e online consulta antes de PUT",{timeout:60000},async()=>{
+ const {chromium}=require("playwright"),http=require("node:http");
+ const calls=[];let browser,context;
+ const server=http.createServer((req,res)=>{
+  if(req.url==="/api/state"){calls.push(req.method);res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify(req.method==="GET"?remote({census:{test:0}},1).body:{revision:2}));return;}
+  res.writeHead(200,{"Content-Type":"text/html"});res.end("<html><body></body></html>");
+ });
+ try{
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  browser=await chromium.launch();context=await browser.newContext();const page=await context.newPage();
+  await page.goto("http://127.0.0.1:"+server.address().port);
+  await page.addScriptTag({content:cloudSource});
+  await page.evaluate(()=>{S={census:{test:1}};SESSION={authenticated:true,user:"enfermeiro-teste",role:"operational"};SIASH_CLOUD.token="synthetic";SIASH_CLOUD.revision=1;normalize=()=>{};loadSharedPending=()=>{};securityState=()=>({});cloudSetBase({census:{test:0}});preserveCloudDraft("network");SIASH_CLOUD.conflict=true;});
+  await context.setOffline(true);await page.waitForFunction(()=>!navigator.onLine);
+  assert.deepEqual(calls,[]);
+  await context.setOffline(false);await page.waitForFunction(()=>navigator.onLine);
+  await page.waitForFunction(()=>localStorage.getItem("siash_cloud_pending_v1")===null);
+  assert.deepEqual(calls,["GET","PUT"]);
+ }finally{await context?.close();await browser?.close();await new Promise(resolve=>server.close(resolve));}
+});
+test("risco 2: outra aba altera rascunho durante consulta",async()=>{
+ const h=harness({initialPending:draft()});let release;
+ h.context.fetch=()=>new Promise(r=>release=r);
+ const p=h.eval("recoverCloudPending()");
+ const newer=JSON.stringify(draft({census:{test:99}}));h.data.set("siash_cloud_pending_v1",newer);
+ release({ok:true,json:async()=>remote({census:{test:1}}).body});await p;
+ assert.equal(h.data.get("siash_cloud_pending_v1"),newer);
+});
+test("risco 3: exceções de leitura gravação e remoção preservam cópia",async()=>{
+ for(const operation of ["getItem","setItem","removeItem"]){
+  const h=harness({initialPending:draft(),responses:[remote({census:{test:1}})]});
+  h.context.localStorage[operation]=()=>{throw Error("storage unavailable")};
+  await h.eval("recoverCloudPending()");
+  assert.ok(h.data.has("siash_cloud_pending_v1"));assert.match(h.status.textContent,/ERRO/);
+ }
+});
+test("risco 4: deadline de consulta sem PUT",async()=>{
+ const h=harness({initialPending:draft()});
+ h.context.window.setTimeout=h.context.setTimeout;
+ h.context.fetch=()=>new Promise(()=>{});
+ const p=h.eval("recoverCloudPending()");await h.tick();await p;
+ assert.ok(h.data.has("siash_cloud_pending_v1"));assert.match(h.status.textContent,/SALVAMENTO INCERTO/);
+});
