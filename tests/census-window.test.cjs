@@ -76,3 +76,22 @@ test("reenvio idêntico não cria nova conferência e histórico não admite alt
  assert.deepEqual(validateConferenceMutation({before,after:unchanged,referenceDate:"2026-11-22",now:at("2026-11-23","00:07:00")}),{ok:true,changed:false});
  assert.equal(validateConferenceMutation({before,after:{internados:4,censusConference:{...existing,registeredBy:"outro"}},referenceDate:"2026-11-22",now:at("2026-11-23","00:07:00")}).code,"CENSUS_CONFERENCE_IMMUTABLE");
 });
+
+const {censusReminderPolicy}=require("../census-window.cjs");
+test("development suppresses reminders without changing confirmation window",()=>{
+ const now=at("2026-12-04","08:00:00"),w=censusAttention({now});
+ assert.equal(censusReminderPolicy({mode:"development",referenceDate:w.referenceDate,now}).remindersEnabled,false);
+ assert.equal(w.canConfirm,true);assert.equal(w.attention,"overdue");
+});
+test("activation excludes historical references and preserves midnight boundary",()=>{
+ const startDate="2026-12-04";
+ for(const [day,time,expected] of [["2026-12-03","23:55:00",false],["2026-12-04","00:05:00",false],["2026-12-04","23:55:00",true],["2026-12-05","00:05:00",true]]){
+  const now=at(day,time),w=censusAttention({now});
+  assert.equal(censusReminderPolicy({startDate,referenceDate:w.referenceDate,now}).remindersEnabled,expected);
+ }
+});
+test("legacy configuration remains operational and invalid configuration is rejected",()=>{
+ assert.equal(censusReminderPolicy().remindersEnabled,true);
+ assert.throws(()=>censusReminderPolicy({mode:"unknown"}));
+ assert.throws(()=>censusReminderPolicy({startDate:"2026-02-30"}));
+});
