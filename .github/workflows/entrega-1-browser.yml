@@ -2,12 +2,14 @@ name: Entrega 1 Chromium and full regression
 on:
   push:
     branches: [test/entrega-1-browser]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   browser:
-    if: github.ref == 'refs/heads/test/entrega-1-browser'
+    if: github.ref == 'refs/heads/test/entrega-1-browser' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
