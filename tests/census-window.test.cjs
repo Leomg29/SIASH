@@ -76,3 +76,46 @@ test("reenvio idêntico não cria nova conferência e histórico não admite alt
  assert.deepEqual(validateConferenceMutation({before,after:unchanged,referenceDate:"2026-11-22",now:at("2026-11-23","00:07:00")}),{ok:true,changed:false});
  assert.equal(validateConferenceMutation({before,after:{internados:4,censusConference:{...existing,registeredBy:"outro"}},referenceDate:"2026-11-22",now:at("2026-11-23","00:07:00")}).code,"CENSUS_CONFERENCE_IMMUTABLE");
 });
+
+const {censusReminderPolicy}=require("../census-window.cjs");
+test("development suppresses reminders without changing confirmation window",()=>{
+ const now=at("2026-12-04","08:00:00"),w=censusAttention({now});
+ assert.equal(censusReminderPolicy({mode:"development",referenceDate:w.referenceDate,now}).remindersEnabled,false);
+ assert.equal(w.canConfirm,true);assert.equal(w.attention,"overdue");
+});
+test("activation excludes historical references and preserves midnight boundary",()=>{
+ const startDate="2026-12-04";
+ for(const [day,time,expected] of [["2026-12-03","23:55:00",false],["2026-12-04","00:05:00",false],["2026-12-04","23:55:00",true],["2026-12-05","00:05:00",true]]){
+  const now=at(day,time),w=censusAttention({now});
+  assert.equal(censusReminderPolicy({mode:"operational",startDate,referenceDate:w.referenceDate,now}).remindersEnabled,expected);
+ }
+});
+test("default and invalid modes suppress reminders; invalid operational date is rejected",()=>{
+ assert.deepEqual(censusReminderPolicy(),{mode:"development",remindersEnabled:false,reason:"development"});
+ assert.deepEqual(censusReminderPolicy({mode:"unknown"}),{mode:"development",remindersEnabled:false,reason:"development"});
+ assert.throws(()=>censusReminderPolicy({mode:"operational",startDate:"2026-02-30"}));
+});
+
+test("census display distinguishes missing count from explicit zero and current occupancy",()=>{
+ const fs=require("node:fs"),vm=require("node:vm"),path=require("node:path");
+ const source=fs.readFileSync(path.join(__dirname,"../app.js"),"utf8");
+ const code=source.slice(source.indexOf("function renderCensusConference("),source.indexOf("function renderDaily("));
+ for(const raw of [undefined,null,"",false,-1,11,1.5,0,7,"7"]){
+  const elements=new Map(),S={daily:[{date:"2026-12-04",internados:raw}],beds:[{status:"Ocupado"},{status:"Livre"},{status:"Ocupado"}]};
+  const before=JSON.stringify(S),ctx={S,dateBR:x=>x,$:id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id)}};
+  vm.runInNewContext(code+';renderCensusConference("2026-12-04")',ctx);
+  const valid=[0,7,"7"].includes(raw);
+  assert.equal(elements.get("census-daily-count").textContent,valid?Number(raw):"—");
+  assert.equal(elements.get("census-beds-occupied").textContent,2);
+  assert.equal(elements.get("census-difference").textContent,valid?(2-Number(raw)>0?"+":"")+(2-Number(raw)):"—");
+  assert.equal(JSON.stringify(S),before);
+ }
+});
+
+test("only exact operational mode with official start enables reminders",()=>{
+ const now=at("2026-12-05","00:05:00"),referenceDate="2026-12-04",startDate="2026-12-04";
+ for(const mode of [undefined,"","OPERATIONAL"," operational",null])assert.equal(censusReminderPolicy({mode,startDate,referenceDate,now}).remindersEnabled,false);
+ assert.equal(censusReminderPolicy({mode:"operational",referenceDate,now}).remindersEnabled,false);
+ assert.equal(censusReminderPolicy({mode:"operational",startDate,referenceDate,now}).remindersEnabled,true);
+ assert.equal(censusReminderPolicy({mode:"operational",startDate,referenceDate:"2026-12-03",now}).remindersEnabled,false);
+});

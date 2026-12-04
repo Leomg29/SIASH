@@ -46,5 +46,33 @@ test("PR96 isolated PostgreSQL: append-only histories, atomic rollback and stale
   assert.match(final.rows[0].payload.state.movements[1].id,/^[0-9a-f-]{36}$/);
   assert.equal(final.rows[0].payload.state.movements[1].timeZone,"America/Sao_Paulo");
   assert.deepEqual(final.rows[0].payload.state.bedMoves[0],state.bedMoves[0]);
+  // Real API and PostgreSQL: synthetic physical occupancy and clinical event pairs.
+  let current=final.rows[0].payload,revision=2;
+  const occupied=p=>p.state.beds.filter(b=>b.status==="Ocupado").length;
+  const persist=async(next,count)=>{
+   const response=await put(next,revision);assert.equal(response.status,200,JSON.stringify(response.body));
+   const row=(await db.query("SELECT revision,payload FROM siash_state WHERE id=1")).rows[0];
+   assert.equal(Number(row.revision),++revision);assert.equal(occupied(row.payload),count);
+   current=row.payload;
+  };
+  const change=async(type,index,rn,count)=>{
+   const next=clone(current),bed=next.state.beds[index];
+   bed.status=rn?"Ocupado":"Livre";bed.rn=rn;
+   next.state.movements.push({when:"synthetic",type,note:"CI census movement"});
+   await persist(next,count);
+  };
+  await change("Admissão",1,"RN-CI-B",2);
+  await change("Admissão",2,"RN-CI-C",3);
+  await change("Admissão",3,"RN-CI-D",4);
+  const moved=clone(current),origin=moved.state.beds[0],target=moved.state.beds[4];
+  target.status="Ocupado";target.rn=origin.rn;target.profile=origin.profile;origin.status="Livre";origin.rn="";
+  moved.state.bedMoves.push({when:"synthetic",origin:1,target:5,rn:target.rn,profile:target.profile});
+  await persist(moved,4);
+  await change("Alta",1,"",3);
+  await change("Transferência",2,"",2);
+  await change("Óbito",3,"",1);
+  assert.equal(current.state.beds[4].rn,"RN-CI-96");
+  assert.deepEqual(current.state.movements.slice(-6).map(x=>x.type),["Admissão","Admissão","Admissão","Alta","Transferência","Óbito"]);
+
  }finally{child.kill("SIGTERM");await db.end()}
 });

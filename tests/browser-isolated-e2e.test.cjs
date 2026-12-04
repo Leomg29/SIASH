@@ -13,7 +13,7 @@ const initial={beds:Array.from({length:10},(_,i)=>({n:i+1,patient:i===3?'BASE4':
 test('Chromium real: dois plantoes, 409, resolucao e persistencia apos reload',{timeout:120000,skip:!isolated},async()=>{
  assert.equal(process.env.SIASH_ISOLATED_CI,'1');
  assert.equal(process.env.DATABASE_URL,DB);
- const child=spawn(process.execPath,['server.js'],{env:{...process.env,PORT:'18781',DATABASE_URL:DB,PGSSLMODE:'disable',JWT_SECRET:'siash-ci-isolated-browser-secret-32-chars'},stdio:['ignore','pipe','pipe']});
+ const child=spawn(process.execPath,['server.js'],{env:{...process.env,PORT:'18781',DATABASE_URL:DB,PGSSLMODE:'disable',SIASH_CENSUS_MODE:'development',JWT_SECRET:'siash-ci-isolated-browser-secret-32-chars'},stdio:['ignore','pipe','pipe']});
  let logs='';child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);
  let browser;
  try{
@@ -45,6 +45,15 @@ test('Chromium real: dois plantoes, 409, resolucao e persistencia apos reload',{
    return page;
   }
   const day=await prepare(a,'plantao-diurno'),night=await prepare(b,'plantao-noturno');
+  const beforeMode=(await pool.query('SELECT payload,revision FROM siash_state WHERE id=1')).rows;
+  const mode=await day.evaluate(async()=>{
+   const data=await cloudJson('/api/census/window-status');
+   await refreshMidnightCensusStatus();
+   return {mode:data.mode,enabled:data.remindersEnabled,hidden:document.getElementById('census-pending-attention').classList.contains('hidden'),message:document.getElementById('census-midnight-alert').textContent,disabled:document.getElementById('census-close').disabled};
+  });
+  assert.equal(mode.mode,'development');assert.equal(mode.enabled,false);assert.equal(mode.hidden,true);
+  assert.match(mode.message,/Modo de testes/);assert.equal(mode.disabled,false);
+  assert.deepEqual((await pool.query('SELECT payload,revision FROM siash_state WHERE id=1')).rows,beforeMode);
   // Conferência: evidência real de DOM/Chromium sem gravar dados clínicos.
   const censusUI=await day.evaluate(async()=>{
    const alert=document.getElementById('census-midnight-alert');
