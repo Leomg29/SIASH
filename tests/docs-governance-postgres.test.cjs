@@ -4,8 +4,14 @@ const {hash}=require("../docs-governance-integrity.cjs");
 test("PR100 isolated PostgreSQL: additive schema, immutable artifact identity and hash",{skip:process.env.SIASH_ISOLATED_CI!=="1"},async()=>{
  assert.match(process.env.DATABASE_URL||"",/siash_ci/);
  const {Pool}=require("pg");
+ const {spawn}=require("node:child_process");
+ const {setTimeout:delay}=require("node:timers/promises");
+ const port=18799;
+ const child=spawn(process.execPath,["server.js"],{env:{...process.env,PORT:String(port),PGSSLMODE:"disable",JWT_SECRET:"siash-docs-schema-isolated-test-only"},stdio:["ignore","pipe","pipe"]});
+ let output="";child.stdout.on("data",b=>output+=b);child.stderr.on("data",b=>output+=b);
  const db=new Pool({connectionString:process.env.DATABASE_URL,ssl:false});
  try{
+  for(let i=0;i<150;i++){try{if((await fetch("http://127.0.0.1:"+port+"/api/health")).ok)break}catch{}if(child.exitCode!==null||i===149)throw Error(output);await delay(100)}
   const names=["siash_doc_access","siash_doc_artifacts","siash_doc_publication_audit"];
   for(const name of names){const q=await db.query("SELECT to_regclass($1) AS relation",["public."+name]);assert.ok(q.rows[0].relation,name)}
   const existing=await db.query("SELECT COUNT(*)::int n FROM siash_documents");
@@ -20,7 +26,7 @@ test("PR100 isolated PostgreSQL: additive schema, immutable artifact identity an
    await assert.rejects(db.query("INSERT INTO siash_doc_artifacts(id,doc_key,sha256,created_by) VALUES($1,$2,$3,$4)",[require("node:crypto").randomUUID(),key,hash(bytes),"CI"]));
   }finally{await db.query("DELETE FROM siash_doc_artifacts WHERE doc_key=$1",[key]);await db.query("DELETE FROM siash_documents WHERE doc_key=$1",[key])}
   assert.equal((await db.query("SELECT COUNT(*)::int n FROM siash_documents")).rows[0].n,existing.rows[0].n);
- }finally{await db.end()}
+ }finally{child.kill();await db.end()}
 });
 
 test("PR100: scientific evidence and legacy document mutation guards",()=>{

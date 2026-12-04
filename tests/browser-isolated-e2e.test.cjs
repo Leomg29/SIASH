@@ -36,6 +36,7 @@ test('Chromium real: dois plantoes, 409, resolucao e persistencia apos reload',{
    page.on('dialog',dialog=>dialog.accept());
    await page.goto(URL,{waitUntil:'domcontentloaded'});
    await page.evaluate(({token,user,initial})=>{
+    document.getElementById('app-view').classList.remove('hidden');
     SESSION={authenticated:true,user,role:'owner'};
     SIASH_CLOUD.token=token;SIASH_CLOUD.revision=1;SIASH_CLOUD.conflict=false;
     S=JSON.parse(JSON.stringify(initial));cloudSetBase(initial);
