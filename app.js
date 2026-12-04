@@ -145,6 +145,13 @@ function cloudStatesEqual(a,b){
  if(Array.isArray(a))return a.length===b.length&&a.every((v,i)=>cloudStatesEqual(v,b[i]));
  const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.prototype.hasOwnProperty.call(b,k)&&cloudStatesEqual(a[k],b[k]));
 }
+// Only envelope bookkeeping is ignored; nested clinical timestamps remain significant.
+function cloudDraftContentEqual(a,b){
+ if(!a||!b)return a===b;
+ const {updatedAt:at,reason:ar,...left}=a;
+ const {updatedAt:bt,reason:br,...right}=b;
+ return cloudStatesEqual(left,right);
+}
 function cloudDraftDifferenceSummary(local,remote){
  const keys=[...new Set([...Object.keys(local||{}),...Object.keys(remote||{})])].sort();
  return keys.filter(k=>!cloudStatesEqual(local?.[k],remote?.[k])).map(k=>{
@@ -192,6 +199,20 @@ async function cloudJson(url,opts={}){
  if(!res.ok){const err=new Error(data.error||`Erro Cloud ${res.status}`);err.status=res.status;err.conflict=!!data.conflict;throw err;}
  return data;
 }
+// Bound read-only reconciliation requests; never infer a PUT outcome from a timeout.
+async function cloudConflictRead(){
+ const controller=typeof AbortController==="function"?new AbortController():null;
+ let timer;
+ try{
+  const deadline=new Promise((_,reject)=>{
+   timer=setTimeout(()=>{
+    reject(Error("Tempo de consulta excedido. Tente novamente."));
+    controller?.abort();
+   },15000);
+  });
+  return await Promise.race([cloudJson("/api/state",controller?{signal:controller.signal}:{}),deadline]);
+ }finally{clearTimeout(timer);}
+}
 async function cloudHealth(){if(!SIASH_CLOUD.enabled)return {ok:false,local:true};try{return await cloudJson("/api/health")}catch(e){return {ok:false,error:e.message}}}
 async function cloudAuthenticate(username,password,bootstrap=false){
  if(!SIASH_CLOUD.enabled)throw new Error("Abra a SIASH pelo endereço Cloud (http/https), não pelo arquivo index.html.");
@@ -215,8 +236,11 @@ function restoreParkedCloudDraft(){
  if(!active)localStorage.setItem(SIASH_PENDING_KEY,raw);
  if(localStorage.getItem(SIASH_PENDING_KEY)===raw)localStorage.removeItem(key);
 }
+let cloudLoginReadSequence=0;
 async function cloudLoadAfterLogin(){
  if(!SIASH_CLOUD.enabled||!SIASH_CLOUD.token)return false;
+ const sequence=++cloudLoginReadSequence, session=SESSION, token=SIASH_CLOUD.token;
+ const current=()=>sequence===cloudLoginReadSequence&&session===SESSION&&token===SIASH_CLOUD.token;
  restoreParkedCloudDraft();
  const pending=cloudPending({strict:true});
  if(pending){
@@ -227,8 +251,8 @@ async function cloudLoadAfterLogin(){
    S=JSON.parse(JSON.stringify(pending.state));normalize();localStorage.setItem(STORE,JSON.stringify(S));
    const draftGeneration=SIASH_CLOUD.editGeneration;
    let remote=null;
-   try{remote=await cloudJson("/api/state");SIASH_CLOUD.revision=remote.exists?remote.revision:null}
-   catch(e){console.error("Consulta da revisão indisponível",e);SIASH_CLOUD.revision=null}
+   try{remote=await cloudConflictRead();if(!current())return false;SIASH_CLOUD.revision=remote.exists?remote.revision:null}
+   catch(e){if(!current())return false;console.error("Consulta da revisão indisponível",e);SIASH_CLOUD.revision=null}
    // A lost response or legacy draft can already match the confirmed server.
    // Never infer equivalence from revision alone or discard another user's draft.
    if(draftGeneration===SIASH_CLOUD.editGeneration&&pending.user===SESSION.user&&remote?.exists&&Number.isSafeInteger(remote.revision)&&remote.revision>0&&remote.payload?.state&&cloudStatesEqual(pending,cloudPending())&&cloudStatesEqual(pending.state,remote.payload.state)&&cloudStatesEqual(S,remote.payload.state)){
@@ -245,18 +269,19 @@ async function cloudLoadAfterLogin(){
      scheduleCloudSave({retry:true});return true;
    }
    updateCloudBadge(!remote?"OFFLINE · rascunho local protegido":cloudDraftIsCurrent(pending,remote)?"PENDENTE · revisão conferida, conciliação necessária":"CONFLITO · revisão remota diferente",true);
-   // A conciliação informa a pendência sem interromper o login com alerta modal duplicado.
-   void showCloudConflictPanel();
+   // Revisão disponível por ação explícita do autor.
    return true;
  }
  // Uma edição local iniciada durante o GET não pode ser substituída pela resposta atrasada.
  const loadGeneration=SIASH_CLOUD.editGeneration;
- const remote=await cloudJson("/api/state");
+ let remote;
+ try{remote=await cloudConflictRead();}catch(e){if(!current())return false;updateCloudBadge("Consulta indisponível · tente novamente",true);throw e;}
+ if(!current())return false;
  if(SIASH_CLOUD.editGeneration!==loadGeneration||cloudPending({strict:true})){
    preserveCloudDraft("load-race");
    SIASH_CLOUD.conflict=true;
    updateCloudBadge("CONFLITO · edição local durante carregamento",true);
-   alert("Houve uma edição local enquanto os dados remotos eram carregados. Rascunho protegido; conciliação necessária.");
+   cloudContextNotice("Edição durante a consulta. Rascunho protegido; revise a sincronização.");
    return true;
  }
  if(remote.exists&&remote.payload?.state){
@@ -384,13 +409,12 @@ function scheduleCloudSave({retry=false}={}){
      if(censusConferencePending){censusConferencePending=null;censusConferenceFeedback("Falha na confirmação da conferência. Registro local preservado; verifique o estado de sincronização antes de tentar novamente.",true);}
      console.error(e);
      preserveCloudDraft(e.status===401?"session-expired":e.conflict||e.status===409||e.status===428||e.status===422?"conflict":"network");
-     if(e.status===401){SIASH_CLOUD.conflict=true;updateCloudBadge("Sessão expirada · rascunho protegido",true);alert("Sessão expirada. Seu rascunho foi preservado neste navegador. Entre novamente para conciliar os dados.");}
+     if(e.status===401){SIASH_CLOUD.conflict=true;updateCloudBadge("Sessão expirada · rascunho protegido",true);cloudContextNotice("Sessão expirada. Entre novamente; não apague o rascunho.");}
      else if(e.conflict||e.status===409||e.status===428||e.status===422){
        SIASH_CLOUD.conflict=true;
        localStorage.setItem(STORE,JSON.stringify(S));
-       void showCloudConflictPanel();
        updateCloudBadge(e.status===422?"INTEGRIDADE PIPA / LEITOS / PICC · revisão necessária":"CONFLITO · dados locais preservados",true);
-       alert(e.status===422?"O servidor recusou uma alteração do PIPA por inconsistência de integridade, ou outra alteração clínica protegida (leitos ou PICC): "+e.message+" Seu rascunho está preservado e o envio automático foi bloqueado. Solicite conciliação à coordenação.":"ATENÇÃO: outro profissional alterou os dados ou sua sessão está desatualizada. Seu trabalho permanece neste navegador. Não recarregue nem feche a página antes de conferir e salvar uma cópia dos lançamentos. Contate a coordenação para conciliar as alterações.");
+       cloudContextNotice(e.status===422?"O servidor recusou uma alteração do PIPA por inconsistência de integridade, ou outra alteração clínica protegida. Rascunho preservado; revise a sincronização.":"Conflito de revisão. Rascunho preservado; revise a sincronização.");
      }else{
        // A resposta pode ter sido perdida depois do commit: conferir a revisão antes de reenviar.
        try{
@@ -398,7 +422,7 @@ function scheduleCloudSave({retry=false}={}){
          if(remote.exists&&Number.isSafeInteger(remote.revision)&&remote.revision!==SIASH_CLOUD.revision){
            SIASH_CLOUD.conflict=true;
            updateCloudBadge("CONFIRMAÇÃO INCERTA · conciliação necessária",true);
-           alert("A conexão caiu e o servidor apresenta outra revisão. O rascunho local está protegido. Não reenvie antes de conciliar os dados.");
+           cloudContextNotice("Gravação não confirmada: revisão remota diferente. Rascunho preservado; revise antes de reenviar.");
          }else if(remote.exists&&Number.isSafeInteger(remote.revision)&&remote.revision===SIASH_CLOUD.revision){
            updateCloudBadge("Falha de rede · aguardando reconexão",true);
            retryCloudWhenOnline();
@@ -407,21 +431,21 @@ function scheduleCloudSave({retry=false}={}){
            SIASH_CLOUD.conflict=true;
            preserveCloudDraft("confirmation-unknown");
            updateCloudBadge("SALVAMENTO INCERTO · conciliação necessária",true);
-           alert("O servidor não confirmou uma revisão válida após a falha de rede. Seu rascunho foi preservado e o reenvio automático bloqueado para evitar conflitos.");
+           cloudContextNotice("Gravação não confirmada: revisão inválida. Rascunho preservado; reenvio automático foi bloqueado.");
          }
        }catch(checkError){
          if(checkError.status===401){
            SIASH_CLOUD.conflict=true;
            preserveCloudDraft("session-expired");
            updateCloudBadge("Sessão expirada · rascunho protegido",true);
-           alert("A sessão expirou durante a conferência do salvamento. Entre novamente para conciliar o rascunho protegido.");
+           cloudContextNotice("Sessão expirada durante a conferência. Entre novamente; rascunho preservado.");
          }else{
            // Sem leitura de confirmação, o PUT pode ter sido gravado apesar da falha de rede.
            // Bloquear qualquer reenvio automático, inclusive edições feitas durante a requisição.
            SIASH_CLOUD.conflict=true;
            preserveCloudDraft("confirmation-unknown");
            updateCloudBadge("SALVAMENTO INCERTO · conciliação necessária",true);
-           alert("Não foi possível confirmar se o último salvamento chegou ao servidor. Seu rascunho permanece neste navegador. O reenvio automático foi bloqueado para evitar duplicidades ou conflitos; solicite conciliação antes de continuar.");
+           cloudContextNotice("Gravação não confirmada. Rascunho preservado; reenvio automático foi bloqueado. Revise a sincronização.");
          }
        }
      }
@@ -452,7 +476,7 @@ async function showCloudConflictPanel(){
  const confirm=document.getElementById("cloud-conflict-confirm");
  const resolutions=document.getElementById("cloud-conflict-resolutions");
  panel.hidden=false;
- if(close)close.onclick=()=>{panel.hidden=true};
+ if(close)close.onclick=()=>{if(!saving){panel.hidden=true;cloudConflictView++;}};
  let proposal=null;
  let consultation=0,saving=false;
  async function loadRemote(){
@@ -462,7 +486,7 @@ async function showCloudConflictPanel(){
   if(resolutions)resolutions.replaceChildren();
   let pending;
   try{pending=cloudPending({strict:true});}
-  catch(e){if(msg)msg.textContent=e.message;return;}
+  catch(e){if(remoteEl)remoteEl.textContent="Consulta indisponível. Rascunho não alterado.";if(localEl)localEl.textContent="";if(msg)msg.textContent=e.message;return;}
   const user=SESSION.user,local=pending?.state||S;
   if(pending&&pending.user!==user){
    if(localEl)localEl.textContent="";
@@ -471,15 +495,17 @@ async function showCloudConflictPanel(){
    return;
   }
   const localGeneration=SIASH_CLOUD.editGeneration;
-  const sameView=()=>view===cloudConflictView&&request===consultation&&user===SESSION.user;
-  const isCurrent=()=>sameView()&&SIASH_CLOUD.editGeneration===localGeneration&&cloudStatesEqual(pending,cloudPending());
+  const token=SIASH_CLOUD.token;
+  const sameView=()=>view===cloudConflictView&&request===consultation&&user===SESSION.user&&token===SIASH_CLOUD.token&&!panel.hidden;
+  const isCurrent=()=>sameView()&&SIASH_CLOUD.editGeneration===localGeneration&&cloudDraftContentEqual(pending,cloudPending());
   if(localEl)localEl.textContent=JSON.stringify(local,null,2);
   if(remoteEl)remoteEl.textContent="Consultando servidor...";
   try{
-   const remote=await cloudJson("/api/state");
+   const remote=await cloudConflictRead();
    if(!sameView())return;
    if(!remote.exists||!remote.payload?.state||!Number.isSafeInteger(remote.revision)||remote.revision<1)throw Error("Estado ou revisão inválidos");
    if(!isCurrent()){
+    if(remoteEl)remoteEl.textContent="Consulta desatualizada. Consulte novamente o servidor.";
     if(msg)msg.textContent="O rascunho mudou. Consulte novamente a versão atual do servidor.";
     return;
    }
@@ -628,7 +654,7 @@ async function showCloudConflictPanel(){
   }catch(e){
    if(!sameView())return;
    if(remoteEl)remoteEl.textContent="Consulta indisponível: "+e.message;
-   if(msg)msg.textContent="Sem conexão ou revisão válida. Rascunho preservado; reenvio bloqueado.";
+   if(msg)msg.textContent=e.status===401||e.status===403?"Sessão sem autorização. Entre novamente com o usuário responsável; rascunho preservado.":"Sem conexão ou revisão válida. Rascunho preservado; reenvio bloqueado.";
   }
  }
  if(refresh)refresh.onclick=loadRemote;
@@ -649,7 +675,29 @@ function discardCloudPendingDraft(){
  clearCloudDraft();SIASH_CLOUD.conflict=true;updateCloudBadge("Rascunho descartado · recarregue o estado remoto antes de editar",true);
  const panel=document.getElementById("cloud-conflict-panel");if(panel)panel.hidden=true;
 }
+function cloudContextNotice(message){
+ const el=document.getElementById("cloud-status");if(el)el.textContent+=" · "+message;
+}
+function updateCloudReview(){
+ const button=document.getElementById("cloud-review"),message=document.getElementById("cloud-review-message");
+ if(!button||!message)return;
+ let pending=null,invalid=false;
+ try{pending=cloudPending({strict:true});}catch(e){invalid=true;}
+ const active=Boolean(SESSION.authenticated&&SIASH_CLOUD.token);
+ const own=active&&pending&&pending.user===SESSION.user;
+ message.hidden=!(active&&(pending||invalid));
+ message.textContent=invalid?"Rascunho local indisponível para leitura. Solicite suporte.":own?"Existem alterações preservadas neste computador que precisam ser conferidas.":"Existe uma pendência local de outro usuário ou sem autoria confirmada.";
+ button.hidden=!own;
+ button.onclick=async()=>{
+  if(!SESSION.authenticated||!SIASH_CLOUD.token)return;
+  let current;try{current=cloudPending({strict:true});}catch(e){updateCloudReview();return;}
+  if(!current||current.user!==SESSION.user){updateCloudReview();return;}
+  await showCloudConflictPanel();
+ };
+}
+window.addEventListener("storage",event=>{if(event.key===SIASH_PENDING_KEY||event.key===null)updateCloudReview();});
 function updateCloudBadge(text,bad=false){
+ updateCloudReview();
  const el=document.getElementById("cloud-status");if(!el)return;el.textContent="Cloud: "+text;el.classList.toggle("cloud-bad",!!bad);if(document.getElementById("bed-sync-status"))renderBedReconciliation();const piccSync=document.getElementById("picc-sync-status");if(piccSync)piccSync.textContent=SIASH_CLOUD.conflict?"Conflito HTTP 409 / 422 · rascunho local preservado":SIASH_CLOUD.syncing?"Sincronizando":cloudPending()?"Rascunho local · aguardando PostgreSQL":SIASH_CLOUD.lastSync?"Salvo no PostgreSQL":"Rascunho local";
 }
 async function uploadDocCloud(key,file){
@@ -1754,7 +1802,7 @@ async function runCloudflareFallbackDiagnostic(){
    out.innerHTML=`<strong>FALHOU:</strong> ${safe(e.message||"Não foi possível concluir o diagnóstico.")}`;
  }finally{btn.disabled=false}
 }
-function renderAll(){renderClock();populateBedSelects();renderDashboard();renderShift();renderDaily();renderBeds();renderMovements();renderChecklist();renderCare();renderPicc();renderPipa();renderPending();renderIndicators();renderComparison();renderDocs();renderSettings();renderAdmin();applyPermissions()}
+function renderAll(){updateCloudReview();renderClock();populateBedSelects();renderDashboard();renderShift();renderDaily();renderBeds();renderMovements();renderChecklist();renderCare();renderPicc();renderPipa();renderPending();renderIndicators();renderComparison();renderDocs();renderSettings();renderAdmin();applyPermissions()}
 document.querySelectorAll(".nav-item").forEach(btn=>btn.addEventListener("click",()=>{document.querySelectorAll(".nav-item").forEach(b=>b.classList.remove("active"));btn.classList.add("active");document.querySelectorAll(".view").forEach(v=>v.classList.add("hidden"));$("view-"+btn.dataset.view).classList.remove("hidden");$("page-title").textContent=btn.textContent;renderAll();if(btn.dataset.view==="administracao")loadAdminUsers();if(btn.dataset.view==="pendencias")loadSharedPending()}))
 $("admin-user-form").addEventListener("submit",async e=>{
  e.preventDefault();

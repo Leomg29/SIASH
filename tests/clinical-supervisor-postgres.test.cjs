@@ -28,6 +28,7 @@ test("clinical supervisor PostgreSQL: owner grant/revoke, decision, SoD, audit a
    assert.equal((await request("POST","/api/users",token,{username:prefix+"_x",password})).status,403);
    assert.equal((await request("PATCH","/api/users/"+nurse+"/role",token,{role:"clinical_supervisor"})).status,403);
   }
+  await pool.query("INSERT INTO siash_state(id,payload,revision) VALUES(1,$1,1) ON CONFLICT(id) DO NOTHING",[{state:{daily:[],beds:[],movements:[],bedMoves:[],profileHistory:[],picc:[],piccEvents:[],pipa:[],docs:[],pending:[],events:[],checklist:[],care:{}},security:{}}]);
   const state=await pool.query("SELECT revision,payload FROM siash_state WHERE id=1");
   const revision=Number(state.rows[0].revision),original=JSON.stringify(state.rows[0].payload);
   async function create(date,token){

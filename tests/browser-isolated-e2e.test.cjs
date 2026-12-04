@@ -23,8 +23,11 @@ test('Chromium real: dois plantoes, 409, resolucao e persistencia apos reload',{
    if(i===149)throw Error('Server startup: '+logs);
    await delay(100);
   }
+  const setup=await fetch(URL+'/api/bootstrap',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'siash_ci_owner',password:'isolated-only-password'})});
+  assert.equal(setup.status,200);
   const bootstrap=await fetch(URL+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'siash_ci_owner',password:'isolated-only-password'})});
   assert.equal(bootstrap.status,200);const token=(await bootstrap.json()).token;
+  await pool.query('INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING',[{state:initial,security:{}}]);
   await pool.query('UPDATE siash_state SET payload=$1,revision=1 WHERE id=1',[{state:initial,security:{}}]);
   browser=await chromium.launch({headless:true});
   const a=await browser.newContext(),b=await browser.newContext();
@@ -33,6 +36,7 @@ test('Chromium real: dois plantoes, 409, resolucao e persistencia apos reload',{
    page.on('dialog',dialog=>dialog.accept());
    await page.goto(URL,{waitUntil:'domcontentloaded'});
    await page.evaluate(({token,user,initial})=>{
+    document.getElementById('app-view').classList.remove('hidden');
     SESSION={authenticated:true,user,role:'owner'};
     SIASH_CLOUD.token=token;SIASH_CLOUD.revision=1;SIASH_CLOUD.conflict=false;
     S=JSON.parse(JSON.stringify(initial));cloudSetBase(initial);
@@ -77,7 +81,11 @@ test('Chromium real: dois plantoes, 409, resolucao e persistencia apos reload',{
   await night.evaluate(()=>{S.beds[0].patient='RN-NOTURNO';scheduleCloudSave()});
   await night.waitForFunction(()=>SIASH_CLOUD.revision===2,null,{timeout:10000});
   await day.evaluate(()=>{S.beds[0].patient='RN-DIURNO';scheduleCloudSave()});
+  await day.waitForFunction(()=>SIASH_CLOUD.conflict,null,{timeout:15000});
+  assert.equal(await day.locator('#cloud-conflict-panel').isVisible(),false);
+  await day.locator('#cloud-review').click();
   await day.locator('#cloud-conflict-panel').waitFor({state:'visible',timeout:15000});
+  await day.locator('#cloud-conflict-remote').filter({hasText:'RN-NOTURNO'}).waitFor();
   assert.match(await day.locator('#cloud-conflict-local').innerText(),/RN-DIURNO/);
   assert.match(await day.locator('#cloud-conflict-remote').innerText(),/RN-NOTURNO/);
   assert.equal(await day.evaluate(()=>S.beds[0].patient),'RN-DIURNO');

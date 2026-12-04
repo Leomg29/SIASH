@@ -21,6 +21,7 @@ test("PostgreSQL isolado: regularização tardia transacional, dupla custódia, 
   for(const [u,role] of [[nurse,"operational"],[supervisor,"owner"],[other,"operational"]])await pool.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,$3)",[u,hash,role]);
   async function login(u){const r=await fetch(url+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:u,password})});assert.equal(r.status,200);return (await r.json()).token}
   const nurseToken=await login(nurse),superToken=await login(supervisor),otherToken=await login(other);
+  await pool.query("INSERT INTO siash_state(id,payload,revision) VALUES(1,$1,1) ON CONFLICT(id) DO NOTHING",[{state:{daily:[],beds:[],movements:[],bedMoves:[],profileHistory:[],picc:[],piccEvents:[],pipa:[],docs:[],pending:[],events:[],checklist:[],care:{}},security:{}}]);
   const state=await pool.query("SELECT revision,payload FROM siash_state WHERE id=1");
   assert.equal(state.rows.length,1);
   const revision=Number(state.rows[0].revision),original=JSON.stringify(state.rows[0].payload);

@@ -144,6 +144,7 @@ test("PR100 Chromium: authenticated owner navigates to SIASH Docs",{skip:process
   const generatedXml=generatedZip.getEntry("word/document.xml").getData().toString("utf8");
   assert.match(generatedXml,/Referências/);
   assert.ok(generatedXml.includes(officialUrl),"official PubMed URL must be embedded in generated Word bibliography");
+  await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING",[{state:{docs:[]}}]);
   const prior=await db.query("SELECT payload,revision FROM siash_state WHERE id=1");
   if(prior.rows.length){
    const originalPayload=prior.rows[0].payload,originalRevision=prior.rows[0].revision;

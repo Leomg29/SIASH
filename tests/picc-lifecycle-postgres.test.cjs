@@ -18,6 +18,7 @@ test("PR97 isolated PostgreSQL: legacy, immutable PICC, rollback, 409",{skip:pro
   const legacy={when:"28/02/2024 10:00",status:"Ativo",bed:"1",vein:"Basílica"};
   const state={beds,bedMoves:[],profileHistory:[],movements:[],daily:[],picc:[legacy],piccEvents:[]};
   const payload={state,security:{},schema:"pr97-ci"};
+  await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING",[payload]);
   await db.query("UPDATE siash_state SET payload=$1,revision=1 WHERE id=1",[payload]);
   async function put(p,base){const r=await fetch(url+"/api/state",{method:"PUT",headers,body:JSON.stringify({payload:p,base_revision:base})});return {status:r.status,body:await r.json()}}
   const history=(await db.query("SELECT COUNT(*)::int n FROM siash_state_history")).rows[0].n;

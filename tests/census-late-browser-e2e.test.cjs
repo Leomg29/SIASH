@@ -16,6 +16,7 @@ test("Chromium: enfermeiro solicita, preserva formulário em 409, supervisor ind
   for(const [user,role] of [[nurse,"operational"],[supervisor,"owner"]])await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,$3)",[user,await bcrypt.hash(password,4),role]);
   async function token(user){const r=await fetch(url+"/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:user,password})});assert.equal(r.status,200);return (await r.json()).token}
   const nurseToken=await token(nurse),superToken=await token(supervisor);
+  await db.query("INSERT INTO siash_state(id,payload,revision) VALUES(1,$1,1) ON CONFLICT(id) DO NOTHING",[{state:{daily:[],beds:[],movements:[],bedMoves:[],profileHistory:[],picc:[],piccEvents:[],pipa:[],docs:[],pending:[],events:[],checklist:[],care:{}},security:{}}]);
   const state=await db.query("SELECT revision FROM siash_state WHERE id=1");const revision=Number(state.rows[0].revision);
   const referenceDate=new Date(Date.now()-160*86400000).toLocaleDateString("en-CA",{timeZone:"America/Sao_Paulo"});
   browser=await chromium.launch({headless:true});
@@ -107,9 +108,11 @@ test("Chromium: recupera lançamento legado individual sem substituir o censo ce
   await page.evaluate(async({user,token,local})=>{
    SESSION={authenticated:true,user,role:"operational"};
    SIASH_CLOUD.token=token;
+   document.getElementById("app-view").classList.remove("hidden");
    localStorage.setItem(SIASH_PENDING_KEY,JSON.stringify({user,state:local}));
    await cloudLoadAfterLogin();
   },{user,token,local});
+  await page.locator("#cloud-review").click();
   const confirm=page.locator("#cloud-conflict-confirm");
   const record=page.locator("#cloud-conflict-resolutions label").filter({hasText:localDate});
   await record.locator("select").selectOption("local",{timeout:10000});
@@ -329,6 +332,7 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
     await context.close();context=null;
     await launch();
     await login(users[0]);
+    await tab.locator("#cloud-review").click();
     const choice=tab.locator("#cloud-conflict-resolutions label").filter({hasText:ownDate}).locator("select");
     await choice.selectOption("local");
     await tab.locator("#cloud-conflict-confirm").click();

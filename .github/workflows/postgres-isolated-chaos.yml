@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   isolated-postgres:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     services:
       postgres:
@@ -39,31 +39,73 @@ jobs:
           node-version: '20'
       - name: Install dependencies
         run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Password and midnight census safety regressions
         run: node --test tests/auth-password.test.cjs tests/census-midnight.test.cjs
       - name: Isolated real PostgreSQL chaos suite
-        run: node --test tests/postgres-isolated-chaos.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/postgres-isolated-chaos.test.cjs
       - name: Real PostgreSQL midnight census integration and idempotency
-        run: node --test tests/census-midnight-postgres.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/census-midnight-postgres.test.cjs
       - name: Late census dual-custody PostgreSQL integration
-        run: node --test tests/census-late-postgres-isolated.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/census-late-postgres-isolated.test.cjs
       - name: Clinical supervisor PostgreSQL authorization and revocation
-        run: node --test tests/clinical-supervisor-postgres.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/clinical-supervisor-postgres.test.cjs
       - name: PR96 bed movement PostgreSQL integrity
-        run: node --test tests/bed-movement-postgres.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/bed-movement-postgres.test.cjs
       - name: PR97 PICC lifecycle PostgreSQL integration
-        run: node --test tests/picc-lifecycle-postgres.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/picc-lifecycle-postgres.test.cjs
       - name: PR98 PIPA PostgreSQL isolated transactional tests
-        run: node --test tests/pipa-postgres-isolated.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/pipa-postgres-isolated.test.cjs
       - name: PR99 shift care PostgreSQL isolated transactional tests
-        run: node --test tests/shift-care-postgres.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/shift-care-postgres.test.cjs
       - name: PR100 Docs PostgreSQL transactional tests
-        run: node --test tests/docs-governance-postgres.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/docs-governance-postgres.test.cjs
       - name: Install Chromium for isolated browser E2E
         run: |
-          npm install --no-save --ignore-scripts --no-audit --no-fund playwright
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.51.1
           npx playwright install --with-deps chromium
       - name: Run real browser clinical conflict E2E
-        run: node --test tests/browser-isolated-e2e.test.cjs && node --test tests/browser-pr81-auth-census.test.cjs && node --test tests/census-late-browser-e2e.test.cjs && node --test tests/clinical-supervisor-browser-e2e.test.cjs && node --test tests/bed-movement-browser-e2e.test.cjs && node --test tests/picc-lifecycle-browser-e2e.test.cjs && node --test tests/pipa-browser-e2e.test.cjs && node --test tests/shift-care-browser-e2e.test.cjs && node --test tests/docs-governance-browser-e2e.test.cjs && node --test tests/pr102-ui-ai-click-e2e.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/browser-isolated-e2e.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/browser-pr81-auth-census.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/census-late-browser-e2e.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/clinical-supervisor-browser-e2e.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/bed-movement-browser-e2e.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/picc-lifecycle-browser-e2e.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/pipa-browser-e2e.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/shift-care-browser-e2e.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/docs-governance-browser-e2e.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/pr102-ui-ai-click-e2e.test.cjs
       - name: Legacy draft recovery adversarial browser tests
-        run: node --test tests/legacy-recovery-races.test.cjs
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/legacy-recovery-races.test.cjs

@@ -19,7 +19,9 @@ test("PR96 isolated PostgreSQL: append-only histories, atomic rollback and stale
   const headers={"content-type":"application/json",authorization:"Bearer "+token};
   const state={beds:beds(),bedMoves:[{when:"legacy",origin:1,target:2,rn:"OLD"}],profileHistory:[{when:"legacy",bed:1}],movements:[{when:"legacy",type:"Alta"}],daily:[]};
   const payload={state,security:{},schema:"pr96-ci"};
-  await db.query("UPDATE siash_state SET payload=$1,revision=1 WHERE id=1",[payload]);
+  await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO NOTHING",[payload]);
+  const fixtureUpdate=await db.query("UPDATE siash_state SET payload=$1,revision=1 WHERE id=1",[payload]);
+  assert.equal(fixtureUpdate.rowCount,1);
   async function put(p,base){const r=await fetch(url+"/api/state",{method:"PUT",headers,body:JSON.stringify({payload:p,base_revision:base})});return {status:r.status,body:await r.json()}}
   const before=await db.query("SELECT revision,payload FROM siash_state WHERE id=1");
   const historyBefore=await db.query("SELECT COUNT(*)::int n FROM siash_state_history");

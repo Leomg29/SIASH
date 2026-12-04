@@ -30,6 +30,7 @@ test("Chromium: owner grants supervisor, nurse requests, supervisor decides with
   await ownerPage.locator("#admin-user-form button[type=submit]").click();
   await ownerPage.waitForFunction(()=>document.querySelector("#admin-user-feedback")?.textContent?.includes("sucesso"),null,{timeout:10000});
   const supervisorToken=await login(supervisor);
+  await db.query("INSERT INTO siash_state(id,payload,revision) VALUES(1,$1,1) ON CONFLICT(id) DO NOTHING",[{state:{daily:[],beds:[],movements:[],bedMoves:[],profileHistory:[],picc:[],piccEvents:[],pipa:[],docs:[],pending:[],events:[],checklist:[],care:{}},security:{}}]);
   const state=await db.query("SELECT revision FROM siash_state WHERE id=1"),revision=Number(state.rows[0].revision);
   const referenceDate=new Date(Date.now()-245*86400000).toLocaleDateString("en-CA",{timeZone:"America/Sao_Paulo"});
   async function censusPage(username,role,token){

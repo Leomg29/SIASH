@@ -1,0 +1,111 @@
+name: Entrega 1 Chromium and full regression
+on:
+  push:
+    branches: [test/entrega-1-browser]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    if: github.ref == 'refs/heads/test/entrega-1-browser' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: siash_ci
+          POSTGRES_PASSWORD: siash_ci
+          POSTGRES_DB: siash_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U siash_ci -d siash_ci"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      DATABASE_URL: postgres://siash_ci:siash_ci@127.0.0.1:5432/siash_ci
+      PGSSLMODE: disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated dependencies
+        run: |
+          mkdir -p evidence
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund pg playwright@1.51.1
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          npx playwright install --with-deps chromium
+      - name: Verify environment
+        run: |
+          set -o pipefail
+          {
+            node --version
+            node -p "require('pg/package.json').version"
+            node -p "require('playwright/package.json').version"
+            psql --version
+            psql "$DATABASE_URL" -Atc 'show server_version'
+            node -e 'const {chromium}=require("playwright"); (async()=>{const b=await chromium.launch();try{console.log(b.version())}finally{await b.close()}})().catch(e=>{console.error(e);process.exitCode=1})'
+          } 2>&1 | tee evidence/environment.txt
+          git diff --exit-code -- package.json
+      - name: Execute all tests without skips
+        env:
+          SIASH_ISOLATED_CI: '1'
+        run: |
+          mkdir -p evidence
+          printf 'SHA=%s\nRUN_ID=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > evidence/summary.txt
+          failed=0
+          run_check() {
+            name=$1; shift
+            code=0
+            "$@" > "evidence/$name.txt" 2>&1 || code=$?
+            cat "evidence/$name.txt"
+            printf '%s EXIT=%s\n' "$name" "$code" >> evidence/summary.txt
+            if [ "$code" -ne 0 ]; then failed=1; fi
+            if [ "$name" = specific ] || [ "$name" = chromium ] || [ "$name" = full ]; then
+              grep -E '^# (tests|pass|fail|skipped) [0-9]+$' "evidence/$name.txt" >> evidence/summary.txt || failed=1
+              if ! grep -qx '# fail 0' "evidence/$name.txt" || ! grep -qx '# skipped 0' "evidence/$name.txt"; then failed=1; fi
+            fi
+          }
+          run_check syntax-app node --check app.js
+          run_check syntax-specific node --check tests/init-no-modal.test.cjs
+          run_check syntax-isolated node --check tests/browser-isolated-e2e.test.cjs
+          run_check syntax-census node --check tests/census-nonblocking-regression.test.cjs
+          run_check syntax-cloud node --check tests/cloud-resilience.test.cjs
+          run_check syntax-browser node --check tests/browser-entrega1-same-context.test.cjs
+          run_check specific node --test tests/init-no-modal.test.cjs
+          run_check chromium node --test tests/browser-entrega1-same-context.test.cjs
+          full_serial() {
+            local file code=0 tests=0 pass=0 fail=0 skipped=0 count=0 log key n
+            export LC_ALL=C
+            for file in tests/*.test.cjs; do
+              count=$((count+1))
+              echo "FILE $file"
+              psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci' || return 1
+              log="evidence/$(basename "$file").tap"
+              node --test --test-concurrency=1 "$file" > "$log" 2>&1 || code=1
+              cat "$log"
+              for key in tests pass fail skipped; do
+                n=$(awk -v k="$key" '$1=="#" && $2==k {v=$3} END {if(v=="") exit 1; print v}' "$log") || return 1
+                case "$key" in
+                  tests) tests=$((tests+n));;
+                  pass) pass=$((pass+n));;
+                  fail) fail=$((fail+n));;
+                  skipped) skipped=$((skipped+n));;
+                esac
+              done
+            done
+            printf '# files %s\n# tests %s\n# pass %s\n# fail %s\n# skipped %s\n' "$count" "$tests" "$pass" "$fail" "$skipped"
+            [ "$count" -eq 54 ] && [ "$fail" -eq 0 ] && [ "$skipped" -eq 0 ] && [ "$code" -eq 0 ]
+          }
+          run_check full full_serial
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: entrega1-browser-evidence
+          path: evidence/

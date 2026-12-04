@@ -121,6 +121,42 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
    assert.deepEqual(after.state.daily.map(row=>row.date).slice(-2),[oldDate,newDate]);
   });
 
+  await t.test("consulta invalidada encerra carregamento remoto e preserva rascunho",async()=>{
+   const before=await central(),date="2020-06-20",edited="2020-06-21";
+   await draft({...before.state,daily:[...before.state.daily,{date,internados:4}]});
+   let release,observed;
+   const gate=new Promise(resolve=>release=resolve);
+   const captured=new Promise(resolve=>observed=resolve);
+   let first=true;
+   const delay=async route=>{
+    if(route.request().method()!=="GET"||!first)return route.continue();
+    first=false;
+    const response=await route.fetch();
+    observed();
+    await gate;
+    await route.fulfill({response});
+   };
+   await page.route(stateUrl,delay);
+   const request=page.evaluate(()=>showCloudConflictPanel());
+   try{
+    await captured;
+    await page.evaluate(date=>{S.daily.push({date,internados:5});save();},edited);
+   }finally{release();await request;await page.unroute(stateUrl,delay);}
+   assert.match(await page.locator("#cloud-conflict-message").textContent(),/O rascunho mudou/);
+   assert.doesNotMatch(await page.locator("#cloud-conflict-remote").textContent(),/Consultando servidor/);
+   assert.equal(await confirm().isEnabled(),false);
+   assert.equal((await central()).revision,before.revision);
+   assert.equal((await pending()).state.daily.at(-1).date,edited);
+   await refresh();
+   await pick(date);
+   await pick(edited);
+   await confirm().click();
+   await settled();
+   const after=await central();
+   assert.equal(after.revision,before.revision+1);
+   for(const d of [date,edited])assert.equal(after.state.daily.filter(row=>row.date===d).length,1);
+  });
+
   await t.test("edição invalida a seleção até uma nova consulta",async()=>{
    const before=await central(),date="2020-06-04",edited="2020-06-05";
    await draft({...before.state,daily:[...before.state.daily,{date,internados:4}]});
@@ -226,6 +262,7 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
    await context.close();context=null;
    await openBrowser();
    await login(user);
+   await page.locator("#cloud-review").click();
    await page.locator("#cloud-conflict-resolutions label").filter({hasText:"synthetic-pipa"}).waitFor();
    assert.deepEqual((await pending()).state,local);
    assert.equal(await choice(date).count(),0);
