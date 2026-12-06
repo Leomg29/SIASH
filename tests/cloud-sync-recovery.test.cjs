@@ -142,6 +142,44 @@ test("remoção seguida de falha de leitura não declara sucesso nem perde backu
  assert.ok([...h.data.keys()].some(k=>k.startsWith("siash_cloud_pending_v1:recovery:")));
  assert.doesNotMatch(h.status.textContent,/Sincronizado/);
 });
+test("persistência síncrona sem Web Locks mantém cada versão e bloqueia remoção",async()=>{
+ const h=harness({responses:[remote({census:{test:2}})]});
+ delete h.context.navigator.locks;
+ assert.equal(h.eval('preserveCloudDraft("pending")'),true);
+ const first=[...h.data.entries()].find(([key])=>key.startsWith("siash_cloud_pending_v1:draft:"));
+ assert.equal(h.eval('preserveCloudDraft("pending")'),true);
+ assert.equal(h.data.get(first[0]),first[1]);
+ assert.equal(h.eval('S.census.test=2;preserveCloudDraft("pending")'),true);
+ const snapshots=[...h.data.entries()].filter(([key])=>key.startsWith("siash_cloud_pending_v1:draft:"));
+ assert.equal(snapshots.length,2);
+ assert.equal(h.data.get(first[0]),first[1]);
+ await h.eval("recoverCloudPending()");
+ assert.equal(h.requests.length,1);
+ assert.equal(h.requests[0].opts.method,undefined);
+ for(const [key,value] of snapshots)assert.equal(h.data.get(key),value);
+});
+
+test("confirmar dois snapshots separadamente mantém só a última cópia confirmada",async()=>{
+ const h=harness();
+ assert.equal(h.eval('preserveCloudDraft("pending")'),true);
+ const first=h.eval('cloudPending()');
+ assert.equal(h.eval('S.census.test=2;preserveCloudDraft("pending")'),true);
+ const second=h.eval('cloudPending()');
+ const firstKey=h.eval('cloudDraftEntries().find(entry=>entry.draft.state.census.test===1).key');
+ const secondKey=h.eval('cloudDraftEntries().find(entry=>entry.draft.state.census.test===2).key');
+ assert.notEqual(firstKey,secondKey);
+ h.context.first=first;h.context.second=second;
+ assert.equal(await h.eval("clearCloudDraft(first,first.state)"),true);
+ assert.equal(h.data.has(firstKey),false);
+ assert.equal(h.data.has(secondKey),true);
+ assert.deepEqual(h.eval("cloudPending()"),second);
+ assert.equal(await h.eval("clearCloudDraft(second,second.state)"),true);
+ assert.equal(h.data.has(secondKey),false);
+ const confirmed=[...h.data.entries()].filter(([key])=>key.startsWith("siash_cloud_pending_v1:recovery:"));
+ assert.equal(confirmed.length,1);
+ assert.equal(JSON.parse(confirmed[0][1]).state.census.test,2);
+});
+
 test("deadline controlado de 15 segundos bloqueia PUT",async()=>{
  const h=harness({initialPending:draft()});
  h.context.fetch=(url,opts={})=>{h.requests.push({url,opts});return new Promise(()=>{})};

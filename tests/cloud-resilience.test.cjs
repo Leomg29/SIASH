@@ -257,6 +257,21 @@ test('confirmacao do servidor atualiza autor data e justificativa PIPA no estado
  assert.equal(Boolean(h.eval('cloudPending()')),false);
 });
 
+test('carimbo PIPA atrasado não substitui a edição posterior',async()=>{
+ const h=harness();
+ let release;
+ h.context.fetch=()=>new Promise(resolve=>{release=resolve});
+ h.eval('S.pipa=[{id:"pipa-test",city:"Pirapora",cancelledAt:"provisorio",cancelReason:"Primeira edição"}];scheduleCloudSave()');
+ const firstSave=h.tick();
+ await new Promise(resolve=>setImmediate(resolve));
+ h.eval('S.pipa[0].cancelReason="Edição posterior";scheduleCloudSave()');
+ release({ok:true,status:200,json:async()=>({revision:2,pipa_cancellations:[{index:0,cancelledAt:"2026-11-20T12:00:00.000Z",cancelledBy:"servidor",cancelReason:"Primeira edição"}]})});
+ await firstSave;
+ assert.equal(h.eval('S.pipa[0].cancelReason'),'Edição posterior');
+ assert.equal(h.eval('cloudPending().state.pipa[0].cancelReason'),'Edição posterior');
+ assert.equal(h.eval('cloudBaseSnapshot.pipa[0].cancelledBy'),'servidor');
+});
+
 test('race condition: dois plantoes editam mesmo leito; somente um commit e outro preserva rascunho',async()=>{
  let revision=1;
  let remoteBed={n:1,status:'Livre',patient:''};

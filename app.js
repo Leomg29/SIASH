@@ -539,7 +539,10 @@ function scheduleCloudSave({retry=false}={}){
            confirmed.cancelledBy=item.cancelledBy;
            if(typeof item.cancelReason==="string")confirmed.cancelReason=item.cancelReason;
          }
-         if(record&&submitted&&cloudStatesEqual(record,submitted)){
+         const sameCancellation=record&&submitted&&
+           (submitted.id?record.id===submitted.id:cloudStatesEqual(record,submitted))&&
+           ["cancelledAt","cancelledBy","cancelReason"].every(field=>record[field]===submitted[field]);
+         if(sameCancellation){
            record.cancelledAt=item.cancelledAt;
            record.cancelledBy=item.cancelledBy;
            if(typeof item.cancelReason==="string")record.cancelReason=item.cancelReason;
