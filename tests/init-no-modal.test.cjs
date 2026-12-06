@@ -72,4 +72,43 @@ for(const [name,responses,pattern] of [
  ['unknown receipt',[Error('offline'),Error('offline')],/Gravação não confirmada/]
 ])test('context notice '+name,async()=>{const h=setup({responses});h.eval('scheduleCloudSave()');await h.tick();assert.equal(h.alerts.length,0);assert.match(h.status.textContent,pattern);assert.ok(h.eval('cloudPending()'));assert.equal(h.panel.hidden,true);assert.equal(h.eval('SIASH_CLOUD.conflict'),true)});
 test('context notice login race',async()=>{const h=setup();let release;h.context.fetch=()=>new Promise(r=>release=r);const read=h.eval('cloudLoadAfterLogin()');h.eval('SIASH_CLOUD.editGeneration++');release({ok:true,status:200,json:async()=>remote.body});await read;assert.equal(h.alerts.length,0);assert.match(h.status.textContent,/Edição durante/);assert.ok(h.eval('cloudPending()'))});
-test('manual discard rejects foreign and requires two confirmations',()=>{const h=setup({initialPending:{...pending,user:'A'}});h.eval('discardCloudPendingDraft()');assert.equal(h.alerts.length,1);assert.equal(h.confirms.length,0);assert.ok(h.data.has('siash_cloud_pending_v1'));const own=setup({initialPending:pending});own.eval('discardCloudPendingDraft()');assert.equal(own.confirms.length,2);assert.deepEqual(JSON.parse(own.data.get('siash_cloud_pending_v1')),pending)});
+test('manual discard rejects foreign and requires two confirmations',async()=>{
+ const key='siash_cloud_pending_v1';
+ const original={...pending,id:'rascunho-revisao-01'};
+ const h=setup({initialPending:original,responses:[remote,remote,remote]});
+ const raw=h.data.get(key);
+ const entries=[...h.data];
+ h.eval('updateCloudBadge("Pendente",true)');
+ await h.review.onclick();
+ assert.equal(h.panel.hidden,false);
+ assert.deepEqual(JSON.parse(h.localEl.textContent),original.state);
+
+ h.eval('discardCloudPendingDraft()');
+ assert.equal(h.panel.hidden,true);
+ assert.equal(h.data.get(key),raw);
+ assert.deepEqual([...h.data],entries);
+ assert.equal(h.review.hidden,false);
+ await h.eval("S=cloudPending().state;recoverCloudPending()");
+ assert.equal(h.requests.length,2);
+ assert.deepEqual([...h.data],entries);
+
+ h.eval('SESSION={...SESSION,user:"outro-usuario"};updateCloudReview()');
+ h.localEl.textContent='';
+ await h.review.onclick();
+ assert.equal(h.review.hidden,true);
+ assert.equal(h.panel.hidden,true);
+ assert.equal(h.localEl.textContent,'');
+ assert.equal(h.requests.length,2);
+ h.eval('discardCloudPendingDraft()');
+ assert.equal(h.alerts.length,1);
+ assert.equal(h.confirms.length,0);
+ assert.equal(h.eval('preserveCloudDraft("tentativa de substituição")'),false);
+ assert.deepEqual([...h.data],entries);
+
+ h.eval('SESSION={...SESSION,user:"enfermeiro-teste"};updateCloudReview()');
+ await h.review.onclick();
+ assert.equal(h.panel.hidden,false);
+ assert.deepEqual(JSON.parse(h.localEl.textContent),original.state);
+ assert.deepEqual([...h.data],entries);
+ assert.ok(h.requests.every(({opts})=>!opts.method||opts.method==='GET'));
+});
