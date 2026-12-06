@@ -190,17 +190,21 @@ test("draft storage fails closed on unreadable, truncated, foreign and quota fai
  const code=mergeSource.slice(mergeSource.indexOf("const SIASH_PENDING_KEY="),mergeSource.indexOf("// PR #102:"));
  const original=JSON.stringify({user:"night",state:{daily:[{date,internados:7}]}});
  for(const scenario of ["unreadable","truncated","foreign","quota","remove"]){
-  let raw=scenario==="truncated"?"{":scenario==="foreign"?JSON.stringify({user:"day",state:{}}):original;
-  const before=raw;
+  const before=scenario==="truncated"?"{":scenario==="foreign"?JSON.stringify({user:"day",state:{}}):original;
+  const key="siash_cloud_pending_v1";
+  const data=new Map([[key,before]]);
   const ctx={navigator:{locks:createExclusiveWebLocks()},SESSION:{user:"night"},SIASH_CLOUD:{revision:1},cloudBaseUser:null,cloudBaseSnapshot:null,STORE:"store",S:{daily:[]},updateCloudBadge(){},localStorage:{
-   getItem(){if(scenario==="unreadable")throw Error("storage unavailable");return raw},
-   setItem(){throw Error("QuotaExceededError")},
+   getItem(key){if(scenario==="unreadable")throw Error("storage unavailable");return data.get(key)??null},
+   setItem(key,value){if(scenario==="quota")throw Error("QuotaExceededError");data.set(key,value)},
    removeItem(){throw Error("remove failed")}
   }};
   vm.createContext(ctx);
-  vm.runInContext(code+recoveryErrorSource,ctx);
-  if(scenario==="remove")assert.equal(await vm.runInContext("clearCloudDraft()",ctx),false);
+  vm.runInContext(code+recoveryErrorSource+mergeSource.slice(mergeSource.indexOf("function cloudStatesEqual("),mergeSource.indexOf("function cloudDraftIsCurrent(")),ctx);
+  if(scenario==="remove"){
+   ctx.confirmed=JSON.parse(original);
+   assert.equal(await vm.runInContext("clearCloudDraft(confirmed,confirmed.state)",ctx),false);
+  }
   else assert.equal(await vm.runInContext('preserveCloudDraft("pending")',ctx),false);
-  assert.equal(raw,before,scenario);
+  assert.equal(data.get(key),before,scenario);
  }
 });
