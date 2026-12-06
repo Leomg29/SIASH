@@ -104,7 +104,11 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
    const oldRequest=page.evaluate(()=>showCloudConflictPanel());
    await captured;
    try{
-    await page.evaluate(date=>{S.daily.push({date,internados:3});save();},newDate);
+    await page.evaluate(async date=>{
+     S.daily.push({date,internados:3});
+     save();
+     if(!await SIASH_CLOUD.draftPendingWrite)throw Error("Não foi possível gravar o rascunho do cenário.");
+    },newDate);
     await draft((await pending()).state);
     await pick(oldDate);
     await pick(newDate);
