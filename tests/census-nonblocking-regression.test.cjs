@@ -68,7 +68,7 @@ test("official census receipt preserves later unrelated edits and permits next s
  const sentState={daily:[{date,internados:7,censusConference:{...original}}]};
  const S={daily:[{date,internados:7,admissoes:2,censusConference:{...original}}]};
  const start=mergeSource.indexOf("     if(Array.isArray(r.census_conference_stamps))");
- const end=mergeSource.indexOf("     cloudSetBase(sentState);",start);
+ const end=mergeSource.indexOf("     // O servidor é a fonte de verdade",start);
  assert.ok(start>=0&&end>start);
  const ctx={sentState,S,r:{census_conference_stamps:[{date,conference:official}]},localStorage:{setItem(){}},STORE:"test"};
  vm.runInNewContext(mergeSource.slice(mergeSource.indexOf("function cloudStatesEqual("),mergeSource.indexOf("function cloudDraftIsCurrent("))+mergeSource.slice(start,end),ctx);
@@ -89,30 +89,28 @@ test("closure status rejects false zero and absent audit timestamp",()=>{
 });
 
 const {createExclusiveWebLocks}=require("./helpers/web-locks.cjs");
-const draftLockSource=mergeSource.slice(mergeSource.indexOf("async function cloudPendingLocked("),mergeSource.indexOf("async function preserveCloudDraft("));
+const draftLockSource=mergeSource.slice(mergeSource.indexOf("const SIASH_PENDING_KEY="),mergeSource.indexOf("function preserveCloudDraft(")).replace('="siash_cloud_pending_v1"','="pending"');
 const recoveryErrorSource=mergeSource.slice(mergeSource.indexOf("function recoveryStorageError("),mergeSource.indexOf("async function recoveryRead("));
 
 test("parked draft survives sequential users and restores only original owner",async()=>{
  const vm=require("node:vm"),data=new Map();
  const localStorage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
- const ctx={localStorage,SESSION:{user:"night"},S:{daily:[{date,internados:7}]},SIASH_PENDING_KEY:"pending",navigator:{locks:createExclusiveWebLocks()},SIASH_CLOUD:{},updateCloudBadge(){},console};
- ctx.cloudPending=()=>JSON.parse(localStorage.getItem("pending")||"null");
+ const ctx={localStorage,SESSION:{user:"night"},S:{daily:[{date,internados:7}]},navigator:{locks:createExclusiveWebLocks()},SIASH_CLOUD:{},updateCloudBadge(){},console};
  ctx.clearCloudDraft=()=>localStorage.removeItem("pending");
  localStorage.setItem("pending",JSON.stringify({user:"night",state:ctx.S,revision:4}));
  vm.createContext(ctx);
  vm.runInContext(draftLockSource+recoveryErrorSource+mergeSource.slice(mergeSource.indexOf("function cloudStatesEqual("),mergeSource.indexOf("function cloudDraftIsCurrent("))+mergeSource.slice(mergeSource.indexOf("function parkCloudDraft("),mergeSource.indexOf("async function cloudLoadAfterLogin(")),ctx);
  assert.equal(await vm.runInContext("parkCloudDraft()",ctx),true);
- assert.equal(ctx.cloudPending(),null);
- ctx.SESSION.user="day";await await vm.runInContext("restoreParkedCloudDraft()",ctx);assert.equal(ctx.cloudPending(),null);
- ctx.SESSION.user="night";await await vm.runInContext("restoreParkedCloudDraft()",ctx);assert.equal(ctx.cloudPending().state.daily[0].internados,7);
+ assert.equal(vm.runInContext("cloudPending()",ctx),null);
+ ctx.SESSION.user="day";await await vm.runInContext("restoreParkedCloudDraft()",ctx);assert.equal(vm.runInContext("cloudPending()",ctx),null);
+ ctx.SESSION.user="night";await await vm.runInContext("restoreParkedCloudDraft()",ctx);assert.equal(vm.runInContext("cloudPending()",ctx).state.daily[0].internados,7);
  assert.equal(localStorage.getItem("pending:parked:night"),null);
 });
 
 test("interrupted parking and restoration are retryable without data loss",async()=>{
  const vm=require("node:vm"),data=new Map();let failRemove=null;
  const localStorage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>{if(k===failRemove)throw Error("simulated interruption");data.delete(k)}};
- const ctx={localStorage,SESSION:{user:"night"},S:{daily:[{date,internados:7}]},SIASH_PENDING_KEY:"pending",navigator:{locks:createExclusiveWebLocks()},SIASH_CLOUD:{},updateCloudBadge(){},console};
- ctx.cloudPending=()=>JSON.parse(localStorage.getItem("pending")||"null");
+ const ctx={localStorage,SESSION:{user:"night"},S:{daily:[{date,internados:7}]},navigator:{locks:createExclusiveWebLocks()},SIASH_CLOUD:{},updateCloudBadge(){},console};
  const raw=JSON.stringify({user:"night",state:ctx.S,revision:4});
  data.set("pending",raw);
  vm.createContext(ctx);
@@ -120,7 +118,7 @@ test("interrupted parking and restoration are retryable without data loss",async
  failRemove="pending";assert.equal(await vm.runInContext("parkCloudDraft()",ctx),false);
  assert.equal(data.get("pending"),raw);assert.equal(data.get("pending:parked:night"),raw);
  failRemove=null;assert.equal(await vm.runInContext("parkCloudDraft()",ctx),true);
- failRemove="pending:parked:night";assert.throws(()=>vm.runInContext("restoreParkedCloudDraft()",ctx));
+ failRemove="pending:parked:night";assert.equal(await vm.runInContext("restoreParkedCloudDraft()",ctx),false);
  assert.equal(data.get("pending"),raw);assert.equal(data.get("pending:parked:night"),raw);
  failRemove=null;await await vm.runInContext("restoreParkedCloudDraft()",ctx);
  assert.equal(data.get("pending"),raw);assert.equal(data.has("pending:parked:night"),false);

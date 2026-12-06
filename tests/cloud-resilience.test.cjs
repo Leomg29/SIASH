@@ -13,7 +13,7 @@ const cloudSource = source.slice(0, end);
 function harness({responses=[],initialPending=null}={}){
   const data = new Map();
   if(initialPending)data.set('siash_cloud_pending_v1',JSON.stringify(initialPending));
-  const storage={getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,String(v)),removeItem:k=>data.delete(k)};
+  const storage={get length(){return data.size},key:index=>[...data.keys()][index]??null,getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,String(v)),removeItem:k=>data.delete(k)};
   const events=[], requests=[], timers=[];
   const status={textContent:'',classList:{toggle(){}}};
   const context={
@@ -53,16 +53,19 @@ test('identidade semântica ignora apenas metadados externos',()=>{
 test('rascunho é persistido antes da primeira requisição',async()=>{
  const h=harness({responses:[{status:200,body:{revision:2}}]});
  h.eval('scheduleCloudSave()');
- assert.ok(h.data.has('siash_cloud_pending_v1'));
+ const stored=[...h.data.entries()].filter(([key])=>key.startsWith('siash_cloud_pending_v1:draft:'));
+ assert.equal(stored.length,1);
+ assert.equal(JSON.parse(stored[0][1]).state.census.test,1);
+ assert.equal(h.data.has('siash_cloud_pending_v1'),false);
  assert.equal(h.requests.length,0);
  await h.tick();
- assert.equal(h.data.has('siash_cloud_pending_v1'),false);
+ assert.equal(Boolean(h.eval('cloudPending()')),false);
  assert.match(h.status.textContent,/Sincronizado/);
 });
 test('HTTP 409 preserva rascunho e bloqueia novo envio',async()=>{
  const h=harness({responses:[{status:409,body:{conflict:true,error:'Conflito'}}]});
  h.eval('scheduleCloudSave()');await h.tick();
- assert.ok(h.data.has('siash_cloud_pending_v1'));
+ assert.ok(Boolean(h.eval('cloudPending()')));
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
  assert.match(h.status.textContent,/CONFLITO/);
 });
@@ -70,21 +73,21 @@ test('HTTP 401 preserva rascunho e bloqueia sincronização',async()=>{
  const h=harness({responses:[{status:401,body:{error:'Sessão expirada'}}]});
  h.eval('scheduleCloudSave()');await h.tick();
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
- assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).reason,'session-expired');
+ assert.equal(h.eval('cloudPending()').reason,'session-expired');
 });
 test('resposta perdida com revisão alterada bloqueia reenvio',async()=>{
  const h=harness({responses:[new Error('Network lost'),{status:200,body:{exists:true,revision:2}}]});
  h.eval('scheduleCloudSave()');await h.tick();
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
  assert.equal(h.requests.length,2);
- assert.ok(h.data.has('siash_cloud_pending_v1'));
+ assert.ok(Boolean(h.eval('cloudPending()')));
 });
 test('falha transitória com revisão inalterada agenda retry',async()=>{
  const h=harness({responses:[new Error('Network lost'),{status:200,body:{exists:true,revision:1}}]});
  h.eval('scheduleCloudSave()');await h.tick();
  assert.equal(h.eval('SIASH_CLOUD.conflict'),false);
  assert.match(h.status.textContent,/aguardando reconexão/);
- assert.ok(h.data.has('siash_cloud_pending_v1'));
+ assert.ok(Boolean(h.eval('cloudPending()')));
 });
 test('novo login com rascunho pendente não substitui estado local',async()=>{
  const pending={user:'enfermeiro-teste',revision:1,state:{census:{test:42}}};
@@ -122,13 +125,13 @@ test('dois usuários: o segundo salvamento com revisão antiga recebe 409 e pres
  assert.equal(serverRevision,2);
  assert.equal(first.eval('SIASH_CLOUD.revision'),2);
  assert.equal(second.eval('SIASH_CLOUD.conflict'),true);
- assert.ok(second.data.has('siash_cloud_pending_v1'));
+ assert.ok(Boolean(second.eval('cloudPending()')));
 });
 test('rascunho pertencente a outro usuário não é carregado',async()=>{
  const h=harness({initialPending:{user:'outro-usuario',revision:1,state:{census:{test:99}}}});
  await assert.rejects(async()=>h.eval('cloudLoadAfterLogin()'),/outro usuário/);
  assert.equal(h.eval('S.census.test'),1);
- assert.ok(h.data.has('siash_cloud_pending_v1'));
+ assert.ok(Boolean(h.eval('cloudPending()')));
 });
 
 test('novo login offline recupera rascunho sem sobrescrever estado',async()=>{
@@ -138,13 +141,13 @@ test('novo login offline recupera rascunho sem sobrescrever estado',async()=>{
  assert.equal(h.eval('S.census.test'),77);
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
  assert.match(h.status.textContent,/OFFLINE/);
- assert.ok(h.data.has('siash_cloud_pending_v1'));
+ assert.ok(Boolean(h.eval('cloudPending()')));
 });
 test('erro HTTP 503 com revisão estável mantém rascunho e programa retry',async()=>{
  const h=harness({responses:[{status:503,body:{error:'temporariamente indisponível'}},{status:200,body:{exists:true,revision:1}}]});
  h.eval('scheduleCloudSave()');await h.tick();
  assert.equal(h.eval('SIASH_CLOUD.conflict'),false);
- assert.ok(h.data.has('siash_cloud_pending_v1'));
+ assert.ok(Boolean(h.eval('cloudPending()')));
  assert.match(h.status.textContent,/aguardando reconexão/);
 });
 
@@ -168,7 +171,7 @@ test('401 na consulta apos falha de PUT interrompe retry e preserva rascunho',as
  const h=harness({responses:[new Error('Network lost'),{status:401,body:{error:'Sessão expirada'}}]});
  h.eval('scheduleCloudSave()');await h.tick();
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
- assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).reason,'session-expired');
+ assert.equal(h.eval('cloudPending()').reason,'session-expired');
  assert.match(h.status.textContent,/Sessão expirada/);
 });
 
@@ -187,7 +190,7 @@ test('migracao sem revisao valida nao marca sincronizacao como concluida',async(
  assert.equal(h.eval('SIASH_CLOUD.revision'),1);
  assert.doesNotMatch(h.status.textContent,/Dados locais migrados/);
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
- assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).reason,'revision-unavailable');
+ assert.equal(h.eval('cloudPending()').reason,'revision-unavailable');
 });
 
 test('conflito HTTP 409 na migracao inicial preserva copia local',async()=>{
@@ -195,7 +198,7 @@ test('conflito HTTP 409 na migracao inicial preserva copia local',async()=>{
  h.data.set('siash_utin_consolidada_v08',JSON.stringify({census:{test:1}}));
  await assert.rejects(h.eval('cloudLoadAfterLogin()'),/Migração inicial não confirmada/);
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
- const draft=JSON.parse(h.data.get('siash_cloud_pending_v1'));
+ const draft=h.eval('cloudPending()');
  assert.equal(draft.reason,'initialization-conflict');
  assert.equal(draft.state.census.test,1);
 });
@@ -204,7 +207,7 @@ test('queda de rede na migracao inicial exige conciliacao sem reenviar',async()=
  h.data.set('siash_utin_consolidada_v08',JSON.stringify({census:{test:1}}));
  await assert.rejects(h.eval('cloudLoadAfterLogin()'),/Migração inicial não confirmada/);
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
- assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).reason,'initialization-unconfirmed');
+ assert.equal(h.eval('cloudPending()').reason,'initialization-unconfirmed');
  h.eval('scheduleCloudSave()');
  assert.equal(h.requests.length,2);
 });
@@ -215,7 +218,7 @@ test('estado remoto existente sem payload valido nao aciona migracao inicial',as
  await assert.rejects(h.eval('cloudLoadAfterLogin()'),/estado existente sem dados válidos/);
  assert.equal(h.requests.length,1);
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
- assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).reason,'remote-state-invalid');
+ assert.equal(h.eval('cloudPending()').reason,'remote-state-invalid');
 });
 
 test('falha de PUT seguida de falha no GET bloqueia retry e mantém rascunho',async()=>{
@@ -223,7 +226,7 @@ test('falha de PUT seguida de falha no GET bloqueia retry e mantém rascunho',as
  h.eval('scheduleCloudSave()');await h.tick();
  assert.equal(h.requests.length,2);
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
- assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).reason,'confirmation-unknown');
+ assert.equal(h.eval('cloudPending()').reason,'confirmation-unknown');
  assert.match(h.status.textContent,/SALVAMENTO INCERTO/);
  h.eval('scheduleCloudSave({retry:true})');
  assert.equal(h.requests.length,2);
@@ -232,7 +235,7 @@ test('GET sem revisão após falha de PUT exige conciliação',async()=>{
  const h=harness({responses:[new Error('PUT sem confirmação'),{status:200,body:{exists:true}}]});
  h.eval('scheduleCloudSave()');await h.tick();
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
- assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).reason,'confirmation-unknown');
+ assert.equal(h.eval('cloudPending()').reason,'confirmation-unknown');
  assert.match(h.status.textContent,/SALVAMENTO INCERTO/);
 });
 test('GET com revisão não numérica não autoriza reenvio',async()=>{
@@ -240,7 +243,7 @@ test('GET com revisão não numérica não autoriza reenvio',async()=>{
  h.eval('scheduleCloudSave()');await h.tick();
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
  assert.equal(h.requests.length,2);
- assert.ok(h.data.has('siash_cloud_pending_v1'));
+ assert.ok(Boolean(h.eval('cloudPending()')));
 });
 
 test('confirmacao do servidor atualiza autor data e justificativa PIPA no estado local',async()=>{
@@ -251,7 +254,7 @@ test('confirmacao do servidor atualiza autor data e justificativa PIPA no estado
  assert.equal(h.eval('S.pipa[0].cancelledBy'),'enfermeiro-teste');
  assert.equal(h.eval('S.pipa[0].cancelReason'),'Duplicidade confirmada');
  assert.equal(h.eval('SIASH_CLOUD.revision'),2);
- assert.equal(h.data.has('siash_cloud_pending_v1'),false);
+ assert.equal(Boolean(h.eval('cloudPending()')),false);
 });
 
 test('race condition: dois plantoes editam mesmo leito; somente um commit e outro preserva rascunho',async()=>{
@@ -293,7 +296,7 @@ test('race condition: dois plantoes editam mesmo leito; somente um commit e outr
  assert.equal(winner.eval('SIASH_CLOUD.revision'),2);
  assert.equal(loser.eval('SIASH_CLOUD.conflict'),true,'o perdedor deve sinalizar conflito');
  assert.equal(loser.eval('S.beds[0].patient'),losingPatient,'a edição local não pode ser substituída');
- assert.equal(JSON.parse(loser.data.get('siash_cloud_pending_v1')).state.beds[0].patient,losingPatient,'o rascunho deve persistir');
+ assert.equal(loser.eval('cloudPending()').state.beds[0].patient,losingPatient,'o rascunho deve persistir');
  assert.match(loser.status.textContent,/CONFLITO/);
  loser.eval('scheduleCloudSave({retry:true})');
  assert.equal(loser.requests.length,1,'não reenviar automaticamente após 409');
@@ -310,7 +313,7 @@ test('GET atrasado no login não sobrescreve edição local feita durante a cons
  await loading;
  assert.equal(h.eval('S.beds[0].patient'),'RN-local');
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
- assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).state.beds[0].patient,'RN-local');
+ assert.equal(h.eval('cloudPending()').state.beds[0].patient,'RN-local');
 });
 
 test('DOM clinico: HTTP 409 preserva formulario e apresenta comparacao local/remoto',async()=>{
@@ -327,7 +330,7 @@ test('DOM clinico: HTTP 409 preserva formulario e apresenta comparacao local/rem
  await h.tick();
  assert.equal(h.eval('SIASH_CLOUD.conflict'),true);
  assert.equal(h.eval('S.beds[0].patient'),'RN-LOCAL');
- assert.equal(JSON.parse(h.data.get('siash_cloud_pending_v1')).state.beds[0].patient,'RN-LOCAL');
+ assert.equal(h.eval('cloudPending()').state.beds[0].patient,'RN-LOCAL');
  assert.equal(elements.get('cloud-conflict-panel').hidden,true);
  await h.eval('showCloudConflictPanel()');
  assert.equal(elements.get('cloud-conflict-panel').hidden,false);
@@ -395,7 +398,7 @@ test('DOM: conflito mesmo leito exige escolha antes do PUT conciliado',async()=>
  assert.equal(JSON.parse(puts[0].opts.body).payload.state.beds[0].patient,'RN-LOCAL');
  assert.equal(h.eval('SIASH_CLOUD.revision'),3);
  assert.equal(h.eval('SIASH_CLOUD.conflict'),false);
- assert.equal(h.data.has('siash_cloud_pending_v1'),false);
+ assert.equal(Boolean(h.eval('cloudPending()')),false);
 });
 
 test('PICC e PIPA: duas insercoes concorrentes por lista preservam os quatro UUIDs',()=>{

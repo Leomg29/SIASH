@@ -59,7 +59,7 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
   return {state:rows[0].payload.state,revision:Number(rows[0].revision)};
  }
  const audits=async()=>Number((await db.query("SELECT count(*) FROM siash_state_history WHERE saved_by=$1 AND reason LIKE $2",[user,'%"legacy-daily-recovery"%'])).rows[0].count);
- const pending=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)),pendingKey);
+ const pending=()=>page.evaluate(()=>cloudPending());
  const confirm=()=>page.locator("#cloud-conflict-confirm");
  const status=()=>page.locator("#cloud-conflict-message");
  const refresh=()=>page.locator("#cloud-conflict-refresh").click();
@@ -71,6 +71,7 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
    S=structuredClone(state);
    cloudRestoreDraftBase(null);
    localStorage.setItem(key,JSON.stringify({user,state}));
+   cloudDraftSelection={session:SESSION,key};
    SIASH_CLOUD.conflict=true;
    return showCloudConflictPanel();
   },{state,user,key:pendingKey});
