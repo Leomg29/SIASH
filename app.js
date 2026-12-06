@@ -262,10 +262,13 @@ async function parkCloudDraft(){
   localStorage.removeItem(SIASH_PENDING_KEY);return localStorage.getItem(SIASH_PENDING_KEY)===null;
  });
 }
-async function restoreParkedCloudDraft(){
+function restoreParkedCloudDraft(){
  const user=SESSION.user;if(!user)return true;
+ const key=SIASH_PENDING_KEY+":parked:"+encodeURIComponent(user);
+ if(localStorage.getItem(key)===null)return true;
  return cloudPendingLocked(()=>{
-  const key=SIASH_PENDING_KEY+":parked:"+encodeURIComponent(user),raw=localStorage.getItem(key);
+  if(user!==SESSION.user)return false;
+  const raw=localStorage.getItem(key);
   if(raw===null)return true;
   if(JSON.parse(raw).user!==user)throw Error("Autoria do rascunho inválida.");
   const active=localStorage.getItem(SIASH_PENDING_KEY);
@@ -279,7 +282,12 @@ async function cloudLoadAfterLogin(){
  if(!SIASH_CLOUD.enabled||!SIASH_CLOUD.token)return false;
  const sequence=++cloudLoginReadSequence, session=SESSION, token=SIASH_CLOUD.token;
  const current=()=>sequence===cloudLoginReadSequence&&session===SESSION&&token===SIASH_CLOUD.token;
- if(await restoreParkedCloudDraft()===false)throw Error("Falha ao restaurar rascunho protegido.");
+ const restoration=restoreParkedCloudDraft();
+ if(restoration!==true){
+   const restored=await restoration;
+   if(!current())return false;
+   if(!restored)throw Error("Falha ao restaurar rascunho protegido.");
+ }
  const pending=cloudPending({strict:true});
  if(pending){
    if(pending.user&&pending.user!==SESSION.user)throw new Error("Existe um rascunho pendente de outro usuário neste navegador. Acesse com o usuário original para conciliar os dados.");
