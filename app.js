@@ -671,7 +671,7 @@ async function showCloudConflictPanel(){
       if(confirmed.payload.security)setSecurityState(confirmed.payload.security,{sync:false});
       localStorage.setItem(STORE,JSON.stringify(next));
       if(!isCurrent())throw Error("O rascunho mudou durante a confirmação");
-      if(!await clearCloudDraft(pending,confirmed.payload.state))throw Error("Não foi possível concluir a limpeza da cópia pendente");
+      if(!await clearCloudDraft(pending,confirmed.payload.state,{submittedState:pending.state}))throw Error("Não foi possível concluir a limpeza da cópia pendente");
       S=next;SIASH_CLOUD.revision=confirmed.revision;cloudSetBase(confirmed.payload.state);
       SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=confirmed.updated_at||new Date().toISOString();
       normalize();renderAll();panel.hidden=true;updateCloudBadge("Conciliação confirmada");
@@ -733,11 +733,17 @@ async function showCloudConflictPanel(){
     try{
      const response=await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:{state:merged,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()},base_revision:remoteRevision})});
      if(SIASH_CLOUD.editGeneration!==localGeneration){await preserveCloudDraft("merge-concurrent-edit");SIASH_CLOUD.conflict=true;updateCloudBadge("Nova edição durante conciliação · rascunho protegido",true);return}
+     const confirmed=await cloudConflictRead();
+     if(!isCurrent())throw Error("O rascunho mudou durante a confirmação.");
+     if(!Number.isSafeInteger(response.revision)||response.revision!==remoteRevision+1||!confirmed.exists||confirmed.revision!==response.revision||!cloudStatesEqual(confirmed.payload?.state,merged))throw Error("O estado reconciliado precisa ser conferido.");
+     if(!await clearCloudDraft(pending,confirmed.payload.state,{submittedState:pending.state}))throw Error("Não foi possível concluir a limpeza da cópia pendente.");
+     if(!sameView()||SIASH_CLOUD.editGeneration!==localGeneration)return;
      S=merged;SIASH_CLOUD.revision=response.revision;cloudSetBase(merged);
-     if(!await clearCloudDraft(pending,merged))throw Error("Não foi possível concluir a limpeza da cópia pendente.");SIASH_CLOUD.conflict=false;localStorage.setItem(STORE,JSON.stringify(S));
+     SIASH_CLOUD.conflict=false;localStorage.setItem(STORE,JSON.stringify(S));
      normalize();renderAll();panel.hidden=true;updateCloudBadge("Conciliação salva");
     }catch(e){
-     await preserveCloudDraft("merge-rejected");SIASH_CLOUD.conflict=true;
+     if(!sameView())return;
+     SIASH_CLOUD.conflict=true;
      if(msg)msg.textContent="Conciliação não confirmada: "+e.message+". Rascunho preservado; consulte novamente o servidor.";
      updateCloudBadge("Conciliação não confirmada",true);
     }
