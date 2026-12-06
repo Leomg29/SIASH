@@ -98,8 +98,8 @@ function cloudPending({strict=false}={}){
   return null;
  }
 }
-function cloudRecoveryKey(user){
- let a=2166136261,b=2246822519;const name=String(user||"");
+function cloudRecoveryKey(user,discriminator=""){
+ let a=2166136261,b=2246822519;const name=String(user||"")+discriminator;
  for(let i=0;i<name.length;i++){const n=name.charCodeAt(i);a=Math.imul(a^n,16777619)>>>0;b=Math.imul(b^n,3266489917)>>>0;}
  return SIASH_PENDING_KEY+":recovery:"+a.toString(16).padStart(8,"0")+b.toString(16).padStart(8,"0");
 }
@@ -136,10 +136,16 @@ async function clearCloudDraft(expected,confirmedState,{submittedState=confirmed
   if(actual.user!==expected.user||!cloudStatesEqual(actual,expected)){
    SIASH_CLOUD.conflict=true;updateCloudBadge("CONFLITO · rascunho alterado por outra aba",true);return false;
   }
-  const key=cloudRecoveryKey(expected.user),previous=localStorage.getItem(key);
-  if(previous!==null&&JSON.parse(previous).user!==expected.user)throw Error("Cópia pertence a outro usuário.");
+  const reconciled=!cloudStatesEqual(expected.state,confirmedState);
+  const key=cloudRecoveryKey(expected.user,reconciled?"\0"+raw:""),previous=localStorage.getItem(key);
+  if(previous!==null&&(JSON.parse(previous).user!==expected.user||(reconciled&&previous!==raw)))throw Error("Cópia existente incompatível.");
   localStorage.setItem(key,raw);
   if(localStorage.getItem(key)!==raw||localStorage.getItem(SIASH_PENDING_KEY)!==raw)throw Error("Backup não confirmado.");
+  const parkedKey=SIASH_PENDING_KEY+":parked:"+encodeURIComponent(expected.user);
+  if(localStorage.getItem(parkedKey)===raw){
+   localStorage.removeItem(parkedKey);
+   if(localStorage.getItem(parkedKey)!==null)throw Error("Remoção da cópia estacionada não confirmada.");
+  }
   localStorage.removeItem(SIASH_PENDING_KEY);
   if(localStorage.getItem(SIASH_PENDING_KEY)!==null)throw Error("Remoção não confirmada.");
   return true;
