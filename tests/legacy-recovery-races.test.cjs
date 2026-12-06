@@ -182,6 +182,7 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
 
   await t.test("reinício antes e depois do commit preserva rascunho e auditoria",async()=>{
    const before=await central(),auditBefore=await audits(),date="2020-06-06";
+   const independent=await page.evaluate(()=>cloudDraftEntries().filter(entry=>entry.key.startsWith(SIASH_DRAFT_PREFIX)));
    await draft({...before.state,daily:[...before.state.daily,{date,internados:6}]});
    for(const phase of ["before","after"]){
     let intercepted;
@@ -231,7 +232,8 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
    await settled();
    assert.equal((await central()).revision,before.revision+1);
    assert.equal(await audits(),auditBefore+1);
-   assert.equal(await pending(),null);
+   assert.equal(await page.evaluate(key=>localStorage.getItem(key),pendingKey),null);
+   assert.deepEqual(await page.evaluate(entries=>entries.map(({key})=>localStorage.getItem(key)),independent),independent.map(({raw})=>raw));
   });
 
   await t.test("recuperação parcial preserva PICC/PIPA e demais dados por autor após reinício",async()=>{

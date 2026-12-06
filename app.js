@@ -333,7 +333,9 @@ function restoreParkedCloudDraft(){
   if(active===null)localStorage.setItem(SIASH_PENDING_KEY,raw);
   if(localStorage.getItem(SIASH_PENDING_KEY)!==raw||localStorage.getItem(key)!==raw)return false;
   localStorage.removeItem(key);
-  return localStorage.getItem(key)===null&&localStorage.getItem(SIASH_PENDING_KEY)===raw;
+  if(localStorage.getItem(key)!==null||localStorage.getItem(SIASH_PENDING_KEY)!==raw)return false;
+  cloudDraftSelection={session:SESSION,key:SIASH_PENDING_KEY};
+  return true;
  });
 }
 let cloudLoginReadSequence=0;
