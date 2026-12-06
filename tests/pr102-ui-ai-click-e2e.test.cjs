@@ -90,7 +90,12 @@ test("PR102 Chromium UI: real AI update click, privacy, metadata, draft reconcil
   const reviewPanel=page.locator("#cloud-conflict-panel");
   const reviewButton=page.locator("#cloud-review");
   const localDraft=page.locator("#cloud-conflict-local");
+  const draftVersions=page.locator("#cloud-conflict-versions");
+  const selectLegacyDraft=async()=>{
+   if(await draftVersions.isVisible())await draftVersions.selectOption(draftKey);
+  };
   assert.equal(await reviewPanel.isVisible(),true);
+  await selectLegacyDraft();
   assert.deepEqual(JSON.parse(await localDraft.textContent()),original.state);
   await page.getByRole("button",{name:"Encerrar revisão e preservar rascunho"}).click();
   assert.equal(await reviewPanel.isVisible(),false);
@@ -114,6 +119,7 @@ test("PR102 Chromium UI: real AI update click, privacy, metadata, draft reconcil
   await page.evaluate(user=>{SESSION={...SESSION,user};updateCloudReview()},username);
   await reviewButton.click();
   assert.equal(await reviewPanel.isVisible(),true);
+  await selectLegacyDraft();
   assert.deepEqual(JSON.parse(await localDraft.textContent()),original.state);
   assert.equal(await page.evaluate(key=>localStorage.getItem(key),draftKey),raw);
   assert.deepEqual(errors,[]);
