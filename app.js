@@ -125,9 +125,11 @@ async function preserveCloudDraft(reason){
   return true;
  });
 }
-async function clearCloudDraft(expected,confirmedState){
- if(!expected?.user||expected.user!==SESSION.user||!confirmedState||!cloudStatesEqual(expected.state,confirmedState)){recoveryStorageError();return false;}
+async function clearCloudDraft(expected,confirmedState,{submittedState=confirmedState}={}){
+ if(!expected?.user||expected.user!==SESSION.user||!confirmedState||!cloudStatesEqual(expected.state,submittedState)){recoveryStorageError();return false;}
+ const session=SESSION;
  return cloudPendingLocked(()=>{
+  if(session!==SESSION)return false;
   const raw=localStorage.getItem(SIASH_PENDING_KEY);
   if(raw===null)throw Error("Rascunho não encontrado.");
   const actual=JSON.parse(raw);
@@ -417,6 +419,8 @@ function scheduleCloudSave({retry=false}={}){
    if(SIASH_CLOUD.conflict)return;
    if(cloudConfirmationRequired)return recoverCloudPending();
    if(!Number.isSafeInteger(SIASH_CLOUD.revision)){if(censusConferencePending){censusConferencePending=null;censusConferenceFeedback("Sem revisão válida no servidor. Conferência local preservada.",true);}await preserveCloudDraft("revision-unavailable");updateCloudBadge("Sessão sem revisão · rascunho protegido",true);return;}
+   const submittedDraft=cloudPending();
+   if(!submittedDraft?.user||submittedDraft.user!==SESSION.user||!cloudStatesEqual(submittedDraft.state,S)){recoveryStorageError();return;}
    SIASH_CLOUD.syncing=true;updateCloudBadge("Salvando…");
    const generation=SIASH_CLOUD.editGeneration,session=SESSION,token=SIASH_CLOUD.token;
    const currentSession=()=>session===SESSION&&token===SIASH_CLOUD.token;
@@ -484,7 +488,7 @@ function scheduleCloudSave({retry=false}={}){
        if(generation!==SIASH_CLOUD.editGeneration)await preserveCloudDraft("pending");
      }
      SIASH_CLOUD.lastSync=r.updated_at||new Date().toISOString();
-     if(generation===SIASH_CLOUD.editGeneration){if(!await clearCloudDraft(cloudPending({strict:true}),sentState)){SIASH_CLOUD.conflict=true;updateCloudBadge("ERRO · cópia local não confirmada",true);return;}SIASH_CLOUD.retryCount=0;clearTimeout(cloudRetryTimer);updateCloudBadge("Sincronizado");if(censusConferencePending&&generation>=censusConferencePending.generation){const pending=censusConferencePending;censusConferencePending=null;censusConferenceFeedback("Conferência enviada; verificando confirmação do servidor…");(typeof refreshMidnightCensusStatus==="function"?refreshMidnightCensusStatus():Promise.resolve()).then(()=>{const el=$("census-midnight-alert");if(el&&el.textContent.includes("pendente"))censusConferenceFeedback("A conferência foi sincronizada, mas o censo ainda requer revisão: "+el.textContent,true);});}else if(typeof refreshMidnightCensusStatus==="function")void refreshMidnightCensusStatus()}else{await preserveCloudDraft("pending");updateCloudBadge("Alterações pendentes…",true)}
+     if(generation===SIASH_CLOUD.editGeneration){if(!await clearCloudDraft(submittedDraft,sentState,{submittedState:submittedDraft.state})){SIASH_CLOUD.conflict=true;updateCloudBadge("ERRO · cópia local não confirmada",true);return;}SIASH_CLOUD.retryCount=0;clearTimeout(cloudRetryTimer);updateCloudBadge("Sincronizado");if(censusConferencePending&&generation>=censusConferencePending.generation){const pending=censusConferencePending;censusConferencePending=null;censusConferenceFeedback("Conferência enviada; verificando confirmação do servidor…");(typeof refreshMidnightCensusStatus==="function"?refreshMidnightCensusStatus():Promise.resolve()).then(()=>{const el=$("census-midnight-alert");if(el&&el.textContent.includes("pendente"))censusConferenceFeedback("A conferência foi sincronizada, mas o censo ainda requer revisão: "+el.textContent,true);});}else if(typeof refreshMidnightCensusStatus==="function")void refreshMidnightCensusStatus()}else{await preserveCloudDraft("pending");updateCloudBadge("Alterações pendentes…",true)}
    }catch(e){
      if(!currentSession())return;
      if(censusConferencePending){censusConferencePending=null;censusConferenceFeedback("Falha na confirmação da conferência. Registro local preservado; verifique o estado de sincronização antes de tentar novamente.",true);}
