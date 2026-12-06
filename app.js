@@ -98,21 +98,51 @@ function cloudPending({strict=false}={}){
   return null;
  }
 }
-function preserveCloudDraft(reason){
- try{
-  const previous=cloudPending({strict:true});
-  if(previous&&previous.user!==SESSION.user)throw Error("Autoria do rascunho incompatível.");
-  const raw=JSON.stringify({user:SESSION.user||null,reason,revision:cloudBaseUser===SESSION.user&&cloudBaseSnapshot?cloudBaseRevision:SIASH_CLOUD.revision,baseRevision:cloudBaseUser===SESSION.user&&cloudBaseSnapshot?cloudBaseRevision:null,baseState:cloudBaseUser===SESSION.user?cloudBaseSnapshot:null,updatedAt:new Date().toISOString(),state:S});
-  localStorage.setItem(SIASH_PENDING_KEY,raw);
-  if(localStorage.getItem(SIASH_PENDING_KEY)!==raw)return false;
-  localStorage.setItem(STORE,JSON.stringify(S));
-  return true;
- }catch(e){
-  updateCloudBadge("ERRO · não foi possível confirmar a cópia local",true);
-  return false;
- }
+function cloudRecoveryKey(user){
+ let a=2166136261,b=2246822519;const name=String(user||"");
+ for(let i=0;i<name.length;i++){const n=name.charCodeAt(i);a=Math.imul(a^n,16777619)>>>0;b=Math.imul(b^n,3266489917)>>>0;}
+ return SIASH_PENDING_KEY+":recovery:"+a.toString(16).padStart(8,"0")+b.toString(16).padStart(8,"0");
 }
-function clearCloudDraft(){try{localStorage.removeItem(SIASH_PENDING_KEY);return localStorage.getItem(SIASH_PENDING_KEY)===null}catch(e){return false}}
+async function cloudPendingLocked(fn){
+ if(!navigator.locks||typeof navigator.locks.request!=="function"){recoveryStorageError();return false;}
+ try{return await navigator.locks.request("siash_cloud_pending_v1",{mode:"exclusive"},fn)}
+ catch(e){recoveryStorageError();return false;}
+}
+async function preserveCloudDraft(reason){
+ const user=SESSION.user,generation=SIASH_CLOUD.editGeneration;
+ let raw,state;
+ try{
+  state=JSON.parse(JSON.stringify(S));
+  raw=JSON.stringify({user:user||null,reason,revision:cloudBaseUser===user&&cloudBaseSnapshot?cloudBaseRevision:SIASH_CLOUD.revision,baseRevision:cloudBaseUser===user&&cloudBaseSnapshot?cloudBaseRevision:null,baseState:cloudBaseUser===user?cloudBaseSnapshot:null,updatedAt:new Date().toISOString(),state});
+ }catch(e){recoveryStorageError();return false;}
+ return cloudPendingLocked(()=>{
+  if(user!==SESSION.user||generation!==SIASH_CLOUD.editGeneration)return false;
+  const previous=cloudPending({strict:true});
+  if(previous&&previous.user!==user)throw Error("Autoria do rascunho incompatível.");
+  localStorage.setItem(SIASH_PENDING_KEY,raw);
+  if(localStorage.getItem(SIASH_PENDING_KEY)!==raw)throw Error("Gravação não confirmada.");
+  localStorage.setItem(STORE,JSON.stringify(state));
+  return true;
+ });
+}
+async function clearCloudDraft(expected,confirmedState){
+ if(!expected?.user||expected.user!==SESSION.user||!confirmedState||!cloudStatesEqual(expected.state,confirmedState)){recoveryStorageError();return false;}
+ return cloudPendingLocked(()=>{
+  const raw=localStorage.getItem(SIASH_PENDING_KEY);
+  if(raw===null)throw Error("Rascunho não encontrado.");
+  const actual=JSON.parse(raw);
+  if(actual.user!==expected.user||!cloudStatesEqual(actual,expected)){
+   SIASH_CLOUD.conflict=true;updateCloudBadge("CONFLITO · rascunho alterado por outra aba",true);return false;
+  }
+  const key=cloudRecoveryKey(expected.user),previous=localStorage.getItem(key);
+  if(previous!==null&&JSON.parse(previous).user!==expected.user)throw Error("Cópia pertence a outro usuário.");
+  localStorage.setItem(key,raw);
+  if(localStorage.getItem(key)!==raw||localStorage.getItem(SIASH_PENDING_KEY)!==raw)throw Error("Backup não confirmado.");
+  localStorage.removeItem(SIASH_PENDING_KEY);
+  if(localStorage.getItem(SIASH_PENDING_KEY)!==null)throw Error("Remoção não confirmada.");
+  return true;
+ });
+}
 // PR #102: deterministic local LGPD gate; same patterns and CPF checksum as docs-governance-integrity.cjs.
 function localCpfValid(value){const d=String(value).replace(/\D/g,"");if(d.length!==11||/^(\d)\1+$/.test(d))return false;for(let t=9;t<11;t++){let sum=0;for(let i=0;i<t;i++)sum+=Number(d[i])*(t+1-i);let check=(sum*10)%11;if(check===10)check=0;if(check!==Number(d[t]))return false}return true}
 function localPrivacyFindings(text){
@@ -220,28 +250,36 @@ async function cloudAuthenticate(username,password,bootstrap=false){
  SIASH_CLOUD.token=data.token;sessionStorage.setItem("siash_cloud_token",data.token);return data;
 }
 function cloudPayload(){return {state:S,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()}}
-function parkCloudDraft(){
- const pending=cloudPending();
- if(!pending||!SESSION.user||pending.user!==SESSION.user||!cloudStatesEqual(pending.state,S))return false;
- const key=SIASH_PENDING_KEY+":parked:"+encodeURIComponent(SESSION.user);
- try{const raw=JSON.stringify(pending),existing=localStorage.getItem(key);if(existing&&existing!==raw)return false;if(!existing)localStorage.setItem(key,raw);if(localStorage.getItem(key)!==raw||localStorage.getItem(SIASH_PENDING_KEY)!==raw)return false;localStorage.removeItem(SIASH_PENDING_KEY);return localStorage.getItem(SIASH_PENDING_KEY)===null;}catch(e){return false;}
+async function parkCloudDraft(){
+ const user=SESSION.user;if(!user)return false;
+ return cloudPendingLocked(()=>{
+  const raw=localStorage.getItem(SIASH_PENDING_KEY);if(raw===null)return true;
+  const draft=JSON.parse(raw);if(draft.user!==user||!cloudStatesEqual(draft.state,S))return false;
+  const key=SIASH_PENDING_KEY+":parked:"+encodeURIComponent(user),old=localStorage.getItem(key);
+  if(old!==null&&old!==raw)return false;
+  if(old===null)localStorage.setItem(key,raw);
+  if(localStorage.getItem(key)!==raw||localStorage.getItem(SIASH_PENDING_KEY)!==raw)return false;
+  localStorage.removeItem(SIASH_PENDING_KEY);return localStorage.getItem(SIASH_PENDING_KEY)===null;
+ });
 }
-function restoreParkedCloudDraft(){
- if(!SESSION.user)return;
- const key=SIASH_PENDING_KEY+":parked:"+encodeURIComponent(SESSION.user);
- const raw=localStorage.getItem(key);if(!raw)return;
- const pending=JSON.parse(raw);if(pending.user!==SESSION.user)throw new Error("Autoria do rascunho inválida.");
- const active=localStorage.getItem(SIASH_PENDING_KEY);
- if(active&&active!==raw)return;
- if(!active)localStorage.setItem(SIASH_PENDING_KEY,raw);
- if(localStorage.getItem(SIASH_PENDING_KEY)===raw)localStorage.removeItem(key);
+async function restoreParkedCloudDraft(){
+ const user=SESSION.user;if(!user)return true;
+ return cloudPendingLocked(()=>{
+  const key=SIASH_PENDING_KEY+":parked:"+encodeURIComponent(user),raw=localStorage.getItem(key);
+  if(raw===null)return true;
+  if(JSON.parse(raw).user!==user)throw Error("Autoria do rascunho inválida.");
+  const active=localStorage.getItem(SIASH_PENDING_KEY);
+  if(active!==null&&active!==raw)return false;
+  if(active===null)localStorage.setItem(SIASH_PENDING_KEY,raw);
+  return localStorage.getItem(SIASH_PENDING_KEY)===raw;
+ });
 }
 let cloudLoginReadSequence=0;
 async function cloudLoadAfterLogin(){
  if(!SIASH_CLOUD.enabled||!SIASH_CLOUD.token)return false;
  const sequence=++cloudLoginReadSequence, session=SESSION, token=SIASH_CLOUD.token;
  const current=()=>sequence===cloudLoginReadSequence&&session===SESSION&&token===SIASH_CLOUD.token;
- restoreParkedCloudDraft();
+ if(await restoreParkedCloudDraft()===false)throw Error("Falha ao restaurar rascunho protegido.");
  const pending=cloudPending({strict:true});
  if(pending){
    if(pending.user&&pending.user!==SESSION.user)throw new Error("Existe um rascunho pendente de outro usuário neste navegador. Acesse com o usuário original para conciliar os dados.");
@@ -258,7 +296,7 @@ async function cloudLoadAfterLogin(){
    if(draftGeneration===SIASH_CLOUD.editGeneration&&pending.user===SESSION.user&&remote?.exists&&Number.isSafeInteger(remote.revision)&&remote.revision>0&&remote.payload?.state&&cloudStatesEqual(pending,cloudPending())&&cloudStatesEqual(pending.state,remote.payload.state)&&cloudStatesEqual(S,remote.payload.state)){
      SIASH_CLOUD.revision=remote.revision;cloudSetBase(remote.payload.state);
      if(remote.payload.security)setSecurityState(remote.payload.security,{sync:false});
-     if(clearCloudDraft()===false)throw Error("Não foi possível concluir a limpeza da cópia pendente.");
+     if(await clearCloudDraft(pending,remote.payload.state)===false)throw Error("Não foi possível concluir a limpeza da cópia pendente.");
      SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=remote.updated_at||new Date().toISOString();updateCloudBadge("Sincronizado");loadSharedPending();return true;
    }
    if(draftGeneration===SIASH_CLOUD.editGeneration&&pending.user===SESSION.user&&cloudBaseUser===SESSION.user&&cloudDraftIsCurrent(pending,remote)&&cloudBaseRevision===remote.revision&&cloudStatesEqual(cloudBaseSnapshot,remote.payload?.state)&&cloudStatesEqual(pending,cloudPending())&&cloudStatesEqual(S,pending.state)){
@@ -278,7 +316,7 @@ async function cloudLoadAfterLogin(){
  try{remote=await cloudConflictRead();}catch(e){if(!current())return false;updateCloudBadge("Consulta indisponível · tente novamente",true);throw e;}
  if(!current())return false;
  if(SIASH_CLOUD.editGeneration!==loadGeneration||cloudPending({strict:true})){
-   preserveCloudDraft("load-race");
+   await preserveCloudDraft("load-race");
    SIASH_CLOUD.conflict=true;
    updateCloudBadge("CONFLITO · edição local durante carregamento",true);
    cloudContextNotice("Edição durante a consulta. Rascunho protegido; revise a sincronização.");
@@ -286,7 +324,7 @@ async function cloudLoadAfterLogin(){
  }
  if(remote.exists&&remote.payload?.state){
    if(!Number.isSafeInteger(remote.revision)||remote.revision<1){
-     preserveCloudDraft("revision-unavailable");SIASH_CLOUD.conflict=true;
+     await preserveCloudDraft("revision-unavailable");SIASH_CLOUD.conflict=true;
      updateCloudBadge("REVISÃO REMOTA INVÁLIDA · rascunho protegido",true);
      throw new Error("Estado remoto sem revisão válida; conciliação necessária.");
    }
@@ -296,7 +334,7 @@ async function cloudLoadAfterLogin(){
    normalize();localStorage.setItem(STORE,JSON.stringify(S));SIASH_CLOUD.lastSync=remote.updated_at||new Date().toISOString();updateCloudBadge("Sincronizado");loadSharedPending();return true;
  }
  if(remote.exists){
-   preserveCloudDraft("remote-state-invalid");SIASH_CLOUD.conflict=true;
+   await preserveCloudDraft("remote-state-invalid");SIASH_CLOUD.conflict=true;
    updateCloudBadge("ESTADO REMOTO INVÁLIDO · rascunho protegido",true);
    throw new Error("O servidor informou estado existente sem dados válidos. Rascunho preservado; conciliação necessária.");
  }
@@ -309,12 +347,12 @@ async function cloudLoadAfterLogin(){
      // Um 409 indica que outra sessão inicializou o banco. Uma falha de rede
      // pode ocorrer depois do commit. Em ambos os casos, nunca substituir
      // silenciosamente a cópia local pelo estado remoto no próximo login.
-     preserveCloudDraft(e.status===409||e.conflict?"initialization-conflict":"initialization-unconfirmed");
+     await preserveCloudDraft(e.status===409||e.conflict?"initialization-conflict":"initialization-unconfirmed");
      SIASH_CLOUD.conflict=true;
      updateCloudBadge("MIGRAÇÃO NÃO CONFIRMADA · rascunho protegido",true);
      throw new Error("Migração inicial não confirmada. O rascunho local foi preservado para conciliação: "+e.message);
    }
-   if(!Number.isSafeInteger(initialized.revision)||initialized.revision<1){preserveCloudDraft("revision-unavailable");SIASH_CLOUD.conflict=true;throw new Error("Inicialização sem revisão válida. O rascunho foi preservado e a sincronização foi bloqueada.");}
+   if(!Number.isSafeInteger(initialized.revision)||initialized.revision<1){await preserveCloudDraft("revision-unavailable");SIASH_CLOUD.conflict=true;throw new Error("Inicialização sem revisão válida. O rascunho foi preservado e a sincronização foi bloqueada.");}
    SIASH_CLOUD.revision=initialized.revision;cloudSetBase(S);SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=new Date().toISOString();updateCloudBadge("Dados locais migrados");loadSharedPending();return true;
  }
  return false;
@@ -325,24 +363,10 @@ let cloudSaveTimer=null;
 let cloudRetryTimer=null;
 let cloudConfirmationRequired=false;
 let cloudRecoverySequence=0;
+let cloudDraftPendingWrite=Promise.resolve(true);
 function recoveryStorageError(){SIASH_CLOUD.conflict=true;updateCloudBadge("ERRO · cópia local não confirmada",true);}
-async function recoveryRead(){
- // Browser deadline uses its own timer; the synchronous VM harness has no window timers.
- if(typeof window!=="undefined"&&typeof window.setTimeout==="function")return cloudConflictRead();
- return cloudJson("/api/state");
-}
-function clearRecoveredDraft(expected){
- let raw;
- try{
-  raw=localStorage.getItem(SIASH_PENDING_KEY);
-  if(raw===null||!cloudStatesEqual(JSON.parse(raw),expected))return false;
-  // Keep a verified recovery copy before removing the active pointer.
-  const backup=SIASH_PENDING_KEY+":confirmed:"+encodeURIComponent(expected.user)+":"+encodeURIComponent(raw);
-  localStorage.setItem(backup,raw);
-  if(localStorage.getItem(backup)!==raw||localStorage.getItem(SIASH_PENDING_KEY)!==raw)return false;
-  return clearCloudDraft();
- }catch(e){return false;}
-}
+async function recoveryRead(){return cloudConflictRead();}
+async function clearRecoveredDraft(expected,confirmedState){return clearCloudDraft(expected,confirmedState);}
 async function recoverCloudPending(){
  if(!SIASH_CLOUD.token||SIASH_CLOUD.syncing||navigator.onLine===false)return;
  let pending;try{pending=cloudPending({strict:true});}catch(e){recoveryStorageError();return;}
@@ -355,7 +379,7 @@ async function recoverCloudPending(){
   if(!current())return;
   if(!remote.exists||!Number.isSafeInteger(remote.revision)||remote.revision<1||!remote.payload?.state||typeof remote.payload.state!=="object"||Array.isArray(remote.payload.state)){updateCloudBadge("Confirmação incompleta · aguardando reconexão",true);retryCloudWhenOnline();return;}
   if(cloudStatesEqual(pending.state,remote.payload.state)){
-   if(!clearRecoveredDraft(pending)){recoveryStorageError();return;}
+   if(!await clearRecoveredDraft(pending,remote.payload.state)){recoveryStorageError();return;}
    SIASH_CLOUD.revision=remote.revision;cloudSetBase(remote.payload.state);SIASH_CLOUD.conflict=false;cloudConfirmationRequired=false;SIASH_CLOUD.retryCount=0;updateCloudBadge("Sincronizado");return;
   }
   if(pending.reason!=="conflict"&&pending.reason!=="session-expired"&&pending.baseState&&pending.baseRevision===pending.revision&&pending.revision===remote.revision&&cloudStatesEqual(pending.baseState,remote.payload.state)){
@@ -373,15 +397,18 @@ function retryCloudWhenOnline(){
 if(typeof window!=="undefined")window.addEventListener("online",()=>{try{if(cloudPending({strict:true})&&SIASH_CLOUD.token){cloudConfirmationRequired=true;retryCloudWhenOnline()}}catch(e){recoveryStorageError()}});
 function scheduleCloudSave({retry=false}={}){
  if(!SIASH_CLOUD.enabled||!SIASH_CLOUD.token)return;
- if(!retry){SIASH_CLOUD.editGeneration++;if(preserveCloudDraft("pending")===false){SIASH_CLOUD.conflict=true;return}}
+ if(!retry){SIASH_CLOUD.editGeneration++;}
  else if(!cloudPending())return;
+ const preservationTask=!retry?preserveCloudDraft("pending"):Promise.resolve(true);
+ if(!retry)cloudDraftPendingWrite=preservationTask;
  if(SIASH_CLOUD.conflict){if(censusConferencePending){censusConferencePending=null;censusConferenceFeedback("Conflito de sincronização. Conferência local preservada; concilie antes de repetir.",true);}updateCloudBadge("CONFLITO · cópia local preservada",true);return;}
  clearTimeout(cloudSaveTimer);
  cloudSaveTimer=setTimeout(async()=>{
+   if(!await preservationTask){SIASH_CLOUD.conflict=true;recoveryStorageError();return;}
    if(SIASH_CLOUD.syncing){scheduleCloudSaveRetry();return;}
    if(SIASH_CLOUD.conflict)return;
    if(cloudConfirmationRequired)return recoverCloudPending();
-   if(!Number.isSafeInteger(SIASH_CLOUD.revision)){if(censusConferencePending){censusConferencePending=null;censusConferenceFeedback("Sem revisão válida no servidor. Conferência local preservada.",true);}preserveCloudDraft("revision-unavailable");updateCloudBadge("Sessão sem revisão · rascunho protegido",true);return;}
+   if(!Number.isSafeInteger(SIASH_CLOUD.revision)){if(censusConferencePending){censusConferencePending=null;censusConferenceFeedback("Sem revisão válida no servidor. Conferência local preservada.",true);}await preserveCloudDraft("revision-unavailable");updateCloudBadge("Sessão sem revisão · rascunho protegido",true);return;}
    SIASH_CLOUD.syncing=true;updateCloudBadge("Salvando…");
    const generation=SIASH_CLOUD.editGeneration,session=SESSION,token=SIASH_CLOUD.token;
    const currentSession=()=>session===SESSION&&token===SIASH_CLOUD.token;
@@ -389,6 +416,7 @@ function scheduleCloudSave({retry=false}={}){
    try{
      const r=await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:cloudPayload(),base_revision:SIASH_CLOUD.revision})});
      if(!currentSession())return;
+     if(!Number.isSafeInteger(r.revision)||r.revision<1)throw Error("Confirmação sem revisão de servidor válida.");
      SIASH_CLOUD.revision=r.revision;
      // Incorporar metadados oficiais do servidor na base e no rascunho atual.
      // Nunca sobrescrever edições feitas durante o envio.
@@ -445,15 +473,15 @@ function scheduleCloudSave({retry=false}={}){
          }
        }
        localStorage.setItem(STORE,JSON.stringify(S));
-       if(generation!==SIASH_CLOUD.editGeneration)preserveCloudDraft("pending");
+       if(generation!==SIASH_CLOUD.editGeneration)await preserveCloudDraft("pending");
      }
      SIASH_CLOUD.lastSync=r.updated_at||new Date().toISOString();
-     if(generation===SIASH_CLOUD.editGeneration){if(!clearCloudDraft()){SIASH_CLOUD.conflict=true;updateCloudBadge("ERRO · cópia local não confirmada",true);return;}SIASH_CLOUD.retryCount=0;clearTimeout(cloudRetryTimer);updateCloudBadge("Sincronizado");if(censusConferencePending&&generation>=censusConferencePending.generation){const pending=censusConferencePending;censusConferencePending=null;censusConferenceFeedback("Conferência enviada; verificando confirmação do servidor…");(typeof refreshMidnightCensusStatus==="function"?refreshMidnightCensusStatus():Promise.resolve()).then(()=>{const el=$("census-midnight-alert");if(el&&el.textContent.includes("pendente"))censusConferenceFeedback("A conferência foi sincronizada, mas o censo ainda requer revisão: "+el.textContent,true);});}else if(typeof refreshMidnightCensusStatus==="function")void refreshMidnightCensusStatus()}else{preserveCloudDraft("pending");updateCloudBadge("Alterações pendentes…",true)}
+     if(generation===SIASH_CLOUD.editGeneration){if(!await clearCloudDraft(cloudPending({strict:true}),sentState)){SIASH_CLOUD.conflict=true;updateCloudBadge("ERRO · cópia local não confirmada",true);return;}SIASH_CLOUD.retryCount=0;clearTimeout(cloudRetryTimer);updateCloudBadge("Sincronizado");if(censusConferencePending&&generation>=censusConferencePending.generation){const pending=censusConferencePending;censusConferencePending=null;censusConferenceFeedback("Conferência enviada; verificando confirmação do servidor…");(typeof refreshMidnightCensusStatus==="function"?refreshMidnightCensusStatus():Promise.resolve()).then(()=>{const el=$("census-midnight-alert");if(el&&el.textContent.includes("pendente"))censusConferenceFeedback("A conferência foi sincronizada, mas o censo ainda requer revisão: "+el.textContent,true);});}else if(typeof refreshMidnightCensusStatus==="function")void refreshMidnightCensusStatus()}else{await preserveCloudDraft("pending");updateCloudBadge("Alterações pendentes…",true)}
    }catch(e){
      if(!currentSession())return;
      if(censusConferencePending){censusConferencePending=null;censusConferenceFeedback("Falha na confirmação da conferência. Registro local preservado; verifique o estado de sincronização antes de tentar novamente.",true);}
      console.error(e);
-     preserveCloudDraft(e.status===401?"session-expired":e.conflict||e.status===409||e.status===428||e.status===422?"conflict":"network");
+     await preserveCloudDraft(e.status===401?"session-expired":e.conflict||e.status===409||e.status===428||e.status===422?"conflict":"network");
      if(e.status===401){SIASH_CLOUD.conflict=true;updateCloudBadge("Sessão expirada · rascunho protegido",true);cloudContextNotice("Sessão expirada. Entre novamente; não apague o rascunho.");}
      else if(e.conflict||e.status===409||e.status===428||e.status===422){
        SIASH_CLOUD.conflict=true;
@@ -468,7 +496,7 @@ function scheduleCloudSave({retry=false}={}){
          if(!currentSession()||generation!==SIASH_CLOUD.editGeneration)return;
          const pending=cloudPending();
          if(remote.exists&&Number.isSafeInteger(remote.revision)&&remote.revision>0&&pending?.user===SESSION.user&&cloudStatesEqual(pending.state,S)&&cloudStatesEqual(pending.state,remote.payload?.state)){
-           if(!clearCloudDraft()){SIASH_CLOUD.conflict=true;updateCloudBadge("ERRO · cópia local não confirmada",true);return;}
+           if(!await clearCloudDraft(pending,remote.payload.state)){SIASH_CLOUD.conflict=true;updateCloudBadge("ERRO · cópia local não confirmada",true);return;}
            SIASH_CLOUD.revision=remote.revision;cloudSetBase(remote.payload.state);SIASH_CLOUD.conflict=false;cloudConfirmationRequired=false;updateCloudBadge("Sincronizado");
          }else if(remote.exists&&Number.isSafeInteger(remote.revision)&&remote.revision!==SIASH_CLOUD.revision){
            SIASH_CLOUD.conflict=true;
@@ -480,7 +508,7 @@ function scheduleCloudSave({retry=false}={}){
          }else{
            // Uma resposta incompleta não comprova que a gravação anterior falhou.
            SIASH_CLOUD.conflict=true;
-           preserveCloudDraft("confirmation-unknown");
+           await preserveCloudDraft("confirmation-unknown");
            updateCloudBadge("SALVAMENTO INCERTO · conciliação necessária",true);
            cloudContextNotice("Gravação não confirmada: revisão inválida. Rascunho preservado; reenvio automático foi bloqueado.");
          }
@@ -488,14 +516,14 @@ function scheduleCloudSave({retry=false}={}){
          if(!currentSession()||generation!==SIASH_CLOUD.editGeneration)return;
          if(checkError.status===401){
            SIASH_CLOUD.conflict=true;
-           preserveCloudDraft("session-expired");
+           await preserveCloudDraft("session-expired");
            updateCloudBadge("Sessão expirada · rascunho protegido",true);
            cloudContextNotice("Sessão expirada durante a conferência. Entre novamente; rascunho preservado.");
          }else{
            // Sem leitura de confirmação, o PUT pode ter sido gravado apesar da falha de rede.
            // Bloquear qualquer reenvio automático, inclusive edições feitas durante a requisição.
            SIASH_CLOUD.conflict=true;
-           preserveCloudDraft("confirmation-unknown");
+           await preserveCloudDraft("confirmation-unknown");
            updateCloudBadge("SALVAMENTO INCERTO · conciliação necessária",true);
            cloudContextNotice("Gravação não confirmada. Rascunho preservado; reenvio automático foi bloqueado. Revise a sincronização.");
          }
@@ -567,7 +595,7 @@ async function showCloudConflictPanel(){
     if(pending?.user===SESSION.user&&cloudStatesEqual(pending,cloudPending())&&SIASH_CLOUD.editGeneration===localGeneration&&cloudStatesEqual(local,remoteState)&&cloudStatesEqual(S,remoteState)){
      SIASH_CLOUD.revision=remoteRevision;cloudSetBase(remoteState);
      if(remote.payload.security)setSecurityState(remote.payload.security,{sync:false});
-     if(clearCloudDraft()===false)throw Error("Não foi possível concluir a limpeza da cópia pendente.");
+     if(await clearCloudDraft(pending,remoteState)===false)throw Error("Não foi possível concluir a limpeza da cópia pendente.");
      SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=remote.updated_at||new Date().toISOString();
      updateCloudBadge("Sincronizado");panel.hidden=true;return;
     }
@@ -632,7 +660,7 @@ async function showCloudConflictPanel(){
       if(confirmed.payload.security)setSecurityState(confirmed.payload.security,{sync:false});
       localStorage.setItem(STORE,JSON.stringify(next));
       if(!isCurrent())throw Error("O rascunho mudou durante a confirmação");
-      if(!clearCloudDraft())throw Error("Não foi possível concluir a limpeza da cópia pendente");
+      if(!await clearCloudDraft(pending,confirmed.payload.state))throw Error("Não foi possível concluir a limpeza da cópia pendente");
       S=next;SIASH_CLOUD.revision=confirmed.revision;cloudSetBase(confirmed.payload.state);
       SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=confirmed.updated_at||new Date().toISOString();
       normalize();renderAll();panel.hidden=true;updateCloudBadge("Conciliação confirmada");
@@ -693,12 +721,12 @@ async function showCloudConflictPanel(){
     }
     try{
      const response=await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:{state:merged,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()},base_revision:remoteRevision})});
-     if(SIASH_CLOUD.editGeneration!==localGeneration){preserveCloudDraft("merge-concurrent-edit");SIASH_CLOUD.conflict=true;updateCloudBadge("Nova edição durante conciliação · rascunho protegido",true);return}
+     if(SIASH_CLOUD.editGeneration!==localGeneration){await preserveCloudDraft("merge-concurrent-edit");SIASH_CLOUD.conflict=true;updateCloudBadge("Nova edição durante conciliação · rascunho protegido",true);return}
      S=merged;SIASH_CLOUD.revision=response.revision;cloudSetBase(merged);
-     if(!clearCloudDraft())throw Error("Não foi possível concluir a limpeza da cópia pendente.");SIASH_CLOUD.conflict=false;localStorage.setItem(STORE,JSON.stringify(S));
+     if(!await clearCloudDraft(pending,merged))throw Error("Não foi possível concluir a limpeza da cópia pendente.");SIASH_CLOUD.conflict=false;localStorage.setItem(STORE,JSON.stringify(S));
      normalize();renderAll();panel.hidden=true;updateCloudBadge("Conciliação salva");
     }catch(e){
-     preserveCloudDraft("merge-rejected");SIASH_CLOUD.conflict=true;
+     await preserveCloudDraft("merge-rejected");SIASH_CLOUD.conflict=true;
      if(msg)msg.textContent="Conciliação não confirmada: "+e.message+". Rascunho preservado; consulte novamente o servidor.";
      updateCloudBadge("Conciliação não confirmada",true);
     }
@@ -719,13 +747,9 @@ function exportCloudPendingDraft(){
  const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="siash-rascunho-pendente-"+new Date().toISOString().slice(0,10)+".json";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);return true;
 }
 function discardCloudPendingDraft(){
- const pending=cloudPending();if(!pending)return;
- if(pending.user&&pending.user!==SESSION.user){alert("Rascunho de outro usuário: descarte bloqueado.");return}
- if(!confirm("ATENÇÃO: descartar este rascunho local não sincronizado? Faça antes uma cópia de segurança. Esta ação NÃO altera dados do servidor."))return;
- if(!confirm("Confirma definitivamente o descarte? O conteúdo local pendente poderá ser perdido."))return;
- // Never replace the working state with an unverified remote snapshot.
- clearCloudDraft();SIASH_CLOUD.conflict=true;updateCloudBadge("Rascunho descartado · recarregue o estado remoto antes de editar",true);
- const panel=document.getElementById("cloud-conflict-panel");if(panel)panel.hidden=true;
+ SIASH_CLOUD.conflict=true;
+ updateCloudBadge("Descarte bloqueado · rascunho não confirmado preservado",true);
+ alert("Descarte bloqueado: concilie os dados com o servidor.");
 }
 function cloudContextNotice(message){
  const el=document.getElementById("cloud-status");if(el)el.textContent+=" · "+message;
@@ -1767,7 +1791,7 @@ window.finalizePreparedPublication=async(i,vi)=>{
  const finalization=await finalizePreparedApprovedWord(d,v,confirmedPages);if(!finalization.updated)return alert(`Publicação BLOQUEADA: a SIASH não conseguiu registrar a paginação no Word preparado (${finalization.reason}). A versão vigente anterior foi preservada.`);
  // Only the authenticated server may publish. The browser never marks a version Vigente.
  v.workflow="Aguardando aprovação";
- preserveCloudDraft("Publicação documental aguardando confirmação transacional");
+ await preserveCloudDraft("Publicação documental aguardando confirmação transacional");
  try{
   if(!SIASH_CLOUD.enabled||!SIASH_CLOUD.token||!Number.isSafeInteger(SIASH_CLOUD.revision))throw new Error("Sessão Cloud não sincronizada.");
   const stored=await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:cloudPayload(),base_revision:SIASH_CLOUD.revision})});
@@ -1780,7 +1804,7 @@ window.finalizePreparedPublication=async(i,vi)=>{
   showToast("Publicação transacional confirmada pelo servidor",3500);renderDocs();
  }catch(e){
   const conflict=e.status===409||e.conflict===true;
-  preserveCloudDraft(conflict?"HTTP 409 · conciliação documental necessária":"Publicação documental pendente");
+  await preserveCloudDraft(conflict?"HTTP 409 · conciliação documental necessária":"Publicação documental pendente");
   if(conflict)SIASH_CLOUD.conflict=true;
   updateCloudBadge(conflict?"CONFLITO HTTP 409 · conciliação necessária · rascunho e arquivos preservados":"Publicação pendente · rascunho preservado",true);
   alert(conflict?"Conflito HTTP 409: outro usuário atualizou a revisão. A proposta, justificativas e arquivos preparados permanecem no armazenamento local/IndexedDB. Concilie as revisões antes de publicar novamente.":"Publicação não concluída no servidor. Rascunho preservado. "+(e.message||"Verifique permissões e revisão."));
@@ -1907,7 +1931,7 @@ $("owner-create-btn").addEventListener("click",async()=>{
  }catch(e){alert(e.message||"Falha na configuração Cloud.")}
 })
 $("login-btn").addEventListener("click",async()=>{const user=$("login-user").value.trim(),pass=$("login-pass").value,sec=securityState();$("login-feedback").textContent="";try{let role=null;if(SIASH_CLOUD.enabled){const auth=await cloudAuthenticate(user,pass,false);role=auth.role;SESSION={authenticated:true,role,user:auth.user||user};await cloudLoadAfterLogin();await applyPendingBackupAfterLogin()}else{if(sec&&user===sec.ownerUser&&(await sha256(user+"|"+pass))===sec.ownerHash)role="owner";else if(OPERATIONAL_USERS[user]===pass)role="operational";if(!role)throw new Error("Usuário ou senha inválidos.");SESSION={authenticated:true,role,user}}rememberLogin(SESSION.user||user);$("login-view").classList.add("hidden");$("app-view").classList.remove("hidden");$("logged-user").textContent=SESSION.user;applyPermissions();if(role==="owner")auditAdmin("Login do Administrador Proprietário.");renderAll();refreshMidnightCensusStatus();if(role==="owner")setTimeout(()=>migrateLegacyWordDocsIfNeeded().catch(e=>console.error("Migração automática .doc",e)),700)}catch(e){$("login-feedback").textContent=e.message||"Falha no login."}})
-$("logout-btn").addEventListener("click",()=>{if(SIASH_CLOUD.syncing){alert("Aguarde o envio em andamento.");return;}if(cloudPending()&&!(confirm("Há dados não sincronizados. Preservar rascunho neste navegador e sair? O próximo plantão não verá estes dados até a recuperação pelo autor.")&&parkCloudDraft())){if(!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&SIASH_CLOUD.token)scheduleCloudSave({retry:true});alert(SIASH_CLOUD.conflict?"Há um rascunho protegido deste usuário. Concilie antes da troca de plantão.":"Aguarde a confirmação do salvamento antes de sair. Depois, clique novamente em Sair.");return;}clearTimeout(cloudSaveTimer);clearTimeout(cloudRetryTimer);SIASH_CLOUD.token="";sessionStorage.removeItem("siash_cloud_token");SESSION={authenticated:false,role:null,user:null};$("change-password-panel")?.classList.add("hidden");$("change-password-form")?.reset();$("app-view").classList.add("hidden");$("login-view").classList.remove("hidden");initSecurityUI()})
+$("logout-btn").addEventListener("click",async()=>{if(!await cloudDraftPendingWrite){alert("Gravação local ainda não confirmada; saída bloqueada.");return;}if(SIASH_CLOUD.syncing){alert("Aguarde o envio em andamento.");return;}if(cloudPending()&&!(confirm("Há dados não sincronizados. Preservar rascunho neste navegador e sair? O próximo plantão não verá estes dados até a recuperação pelo autor.")&&await parkCloudDraft())){if(!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&SIASH_CLOUD.token)scheduleCloudSave({retry:true});alert(SIASH_CLOUD.conflict?"Há um rascunho protegido deste usuário. Concilie antes da troca de plantão.":"Aguarde a confirmação do salvamento antes de sair. Depois, clique novamente em Sair.");return;}clearTimeout(cloudSaveTimer);clearTimeout(cloudRetryTimer);SIASH_CLOUD.token="";sessionStorage.removeItem("siash_cloud_token");SESSION={authenticated:false,role:null,user:null};$("change-password-panel")?.classList.add("hidden");$("change-password-form")?.reset();$("app-view").classList.add("hidden");$("login-view").classList.remove("hidden");initSecurityUI()})
 $("refresh-dashboard").addEventListener("click",renderAll)
 $("close-shift").addEventListener("click",()=>{if(S.shiftClosed)return alert("Plantão já encerrado; inicie o próximo.");const a=shiftAlerts();if(!confirm(`Encerrar plantão? Checklist pendente: ${a.pending}; pendências críticas abertas: ${a.critical}. Nenhuma tarefa será concluída automaticamente.`))return;S.shiftId=S.shiftId||shiftUid();S.shiftHistory.push({shiftId:S.shiftId,startedAt:S.shiftStarted,closedAt:"Aguardando servidor",checklist:structuredClone(S.checklist),events:structuredClone(S.events),care:structuredClone(S.care)});S.shiftClosed=true;save()});
 $("reset-shift").addEventListener("click",()=>{if(!S.shiftClosed)return alert("Encerre o plantão atual antes de iniciar outro.");if(!confirm("Iniciar novo plantão com checklist pendente? O histórico anterior permanecerá consultável."))return;S.shiftId=shiftUid();S.shiftClosed=false;S.checklist=CHECKS.map(x=>({text:x,status:"Pendente"}));S.events=[];S.shiftStarted=new Date().toISOString();save()})

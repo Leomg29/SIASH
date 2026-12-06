@@ -13,20 +13,30 @@ function harness({responses=[],initialPending=null}={}){
   const data = new Map();
   if(initialPending)data.set('siash_cloud_pending_v1',JSON.stringify(initialPending));
   const storage={getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,String(v)),removeItem:k=>data.delete(k)};
-  const events=[], requests=[], timers=[];
+  const events=[], requests=[], timers=[], cancelled=new Set(), lockTails=new Map();
+  // Independent, FIFO exclusive Web Locks per simulated browser instance.
+  const lockAPI={request(name,options,callback){
+    assert.equal(options.mode,"exclusive");
+    const prior=lockTails.get(name)||Promise.resolve();
+    let release;const tail=new Promise(resolve=>{release=resolve});
+    lockTails.set(name,tail);
+    return prior.then(()=>callback({name,mode:"exclusive"})).finally(()=>{
+      release();if(lockTails.get(name)===tail)lockTails.delete(name);
+    });
+  }};
   const status={textContent:'',classList:{toggle(){}}};
   const context={
     location:{protocol:'https:'},sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},
     localStorage:storage,document:{getElementById:id=>id==='cloud-status'?status:null},
-    navigator:{onLine:true},window:{addEventListener:(...args)=>events.push(args)},
+    navigator:{onLine:true,locks:lockAPI},window:{addEventListener:(...args)=>events.push(args)},
     console:{error(){}},alert:()=>{},Date,JSON,Number,Math,
-    setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:()=>{},
+    setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:id=>{cancelled.add(id)},
     fetch:async(url,opts)=>{requests.push({url,opts});const next=responses.shift();if(next instanceof Error)throw next;if(!next)throw Error('Unexpected request');return {ok:next.status>=200&&next.status<300,status:next.status,json:async()=>next.body}}
   };
   vm.createContext(context);
   vm.runInContext(cloudSource,context);
   vm.runInContext('S={census:{test:1}}; SESSION={authenticated:true,user:"enfermeiro-teste",role:"operational"}; SIASH_CLOUD.token="token-ficticio"; SIASH_CLOUD.revision=1; normalize=()=>{};loadSharedPending=()=>{};securityState=()=>({})',context);
-  async function tick(){const fn=timers.shift();assert.ok(fn,'Nenhum timer agendado');await fn();await new Promise(resolve=>setImmediate(resolve));}
+  let timerHead=0;async function tick(){let fn;while(timers.length){const next=timers.shift();if(cancelled.has(++timerHead))continue;fn=next;break;}assert.ok(fn,'Nenhum timer agendado');await fn();await new Promise(resolve=>setImmediate(resolve));}
   return {context,data,requests,status,tick,eval:code=>vm.runInContext(code,context)};
 }
 
@@ -55,7 +65,7 @@ test("falha de limpeza não declara sucesso",async()=>{
  const h=harness({initialPending:draft(),responses:[remote({census:{test:1}})]});h.context.localStorage.removeItem=()=>{};await h.eval("recoverCloudPending()");assert.ok(h.data.has("siash_cloud_pending_v1"));assert.match(h.status.textContent,/ERRO/);
 });
 test("resposta atrasada preserva edição",async()=>{
- const h=harness({initialPending:draft()});let release;h.context.fetch=()=>new Promise(r=>release=r);const p=h.eval("recoverCloudPending()");h.eval("S.census.test=7;SIASH_CLOUD.editGeneration++;preserveCloudDraft('pending')");release({ok:true,json:async()=>remote({census:{test:1}}).body});await p;assert.equal(JSON.parse(h.data.get("siash_cloud_pending_v1")).state.census.test,7);
+ const h=harness({initialPending:draft()});let release;h.context.fetch=()=>new Promise(r=>release=r);const p=h.eval("recoverCloudPending()");await h.eval("S.census.test=7;SIASH_CLOUD.editGeneration++;preserveCloudDraft('pending')");release({ok:true,json:async()=>remote({census:{test:1}}).body});await p;assert.equal(JSON.parse(h.data.get("siash_cloud_pending_v1")).state.census.test,7);
 });
 test("rascunho de outro profissional não é consultado",async()=>{
  const h=harness({initialPending:draft(undefined,{user:"outro"})});await h.eval("recoverCloudPending()");assert.equal(h.requests.length,0);assert.ok(h.data.has("siash_cloud_pending_v1"));
@@ -103,4 +113,79 @@ test("risco 4: deadline de consulta sem PUT",async()=>{
  h.context.fetch=()=>new Promise(()=>{});
  const p=h.eval("recoverCloudPending()");await h.tick();await p;
  assert.ok(h.data.has("siash_cloud_pending_v1"));assert.match(h.status.textContent,/SALVAMENTO INCERTO/);
+});
+
+test("sem Web Locks recusa remover e alerta o autor",async()=>{
+ const h=harness({initialPending:draft(),responses:[remote({census:{test:1}})]});
+ delete h.context.navigator.locks;
+ await h.eval("recoverCloudPending()");
+ assert.equal(h.data.has("siash_cloud_pending_v1"),true);
+ assert.match(h.status.textContent,/ERRO/);
+});
+test("chave opaca não revela conteúdo clínico e mantém uma cópia",async()=>{
+ const data={census:{test:1},clinicalMarker:"RN_TEST_SYNTHETIC"};
+ const h=harness({initialPending:draft(data),responses:[remote(data)]});
+ await h.eval("recoverCloudPending()");
+ const keys=[...h.data.keys()].filter(k=>k.startsWith("siash_cloud_pending_v1:recovery:"));
+ assert.equal(keys.length,1);
+ assert.equal(keys[0].includes("RN_TEST_SYNTHETIC"),false);
+ assert.equal(keys[0].includes("census"),false);
+ assert.equal(JSON.parse(h.data.get(keys[0])).state.clinicalMarker,"RN_TEST_SYNTHETIC");
+});
+test("dois usuários no mesmo navegador preservam autoria",async()=>{
+ const h=harness({initialPending:draft(undefined,{user:"profissional-a"})});
+ h.eval('SESSION.user="profissional-b"');
+ await h.eval("recoverCloudPending()");
+ assert.equal(JSON.parse(h.data.get("siash_cloud_pending_v1")).user,"profissional-a");
+ assert.equal(h.requests.length,0);
+});
+test("remoção seguida de falha de leitura não declara sucesso nem perde backup",async()=>{
+ const h=harness({initialPending:draft(),responses:[remote({census:{test:1}})]});
+ const read=h.context.localStorage.getItem,remove=h.context.localStorage.removeItem;
+ let didRemove=false;
+ h.context.localStorage.removeItem=k=>{remove(k);if(k==="siash_cloud_pending_v1")didRemove=true};
+ h.context.localStorage.getItem=k=>{if(didRemove&&k==="siash_cloud_pending_v1")throw Error("read after deletion failed");return read(k)};
+ await h.eval("recoverCloudPending()");
+ assert.equal(didRemove,true);
+ assert.ok([...h.data.keys()].some(k=>k.startsWith("siash_cloud_pending_v1:recovery:")));
+ assert.doesNotMatch(h.status.textContent,/Sincronizado/);
+});
+test("deadline controlado de 15 segundos bloqueia PUT",async()=>{
+ const h=harness({initialPending:draft()});
+ h.context.fetch=(url,opts={})=>{h.requests.push({url,opts});return new Promise(()=>{})};
+ const p=h.eval("recoverCloudPending()");await h.tick();await p;
+ assert.equal(h.requests.filter(r=>r.opts.method==="PUT").length,0);
+ assert.ok(h.data.has("siash_cloud_pending_v1"));
+});
+test("Chromium real com duas páginas mantém rascunho mais recente",{timeout:60000},async()=>{
+ const {chromium}=require("playwright"),http=require("node:http");
+ let browser,context,server,reply,signal;
+ const requestSeen=new Promise(resolve=>{signal=resolve});
+ server=http.createServer((req,res)=>{
+  if(req.url==="/api/state"&&req.method==="GET"){reply=res;signal();return}
+  res.writeHead(200,{"Content-Type":"text/html"});res.end("<html><body></body></html>");
+ });
+ try{
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  browser=await chromium.launch();context=await browser.newContext();
+  const a=await context.newPage(),b=await context.newPage();
+  for(const p of [a,b]){
+   await p.goto("http://127.0.0.1:"+server.address().port);
+   await p.addScriptTag({content:cloudSource});
+   await p.evaluate(()=>{S={census:{test:1}};SESSION={authenticated:true,user:"profissional-a",role:"operational"};SIASH_CLOUD.token="synthetic";SIASH_CLOUD.revision=1;normalize=()=>{};loadSharedPending=()=>{};securityState=()=>({})});
+  }
+  assert.equal(await a.evaluate(()=>!!navigator.locks),true);
+  assert.equal(await b.evaluate(()=>!!navigator.locks),true);
+  assert.equal(await a.evaluate(()=>preserveCloudDraft("pending")),true);
+  const recovery=a.evaluate(()=>recoverCloudPending());
+  await requestSeen;
+  assert.equal(await b.evaluate(async()=>{S={census:{test:99}};SIASH_CLOUD.editGeneration++;return await preserveCloudDraft("pending")}),true);
+  reply.writeHead(200,{"Content-Type":"application/json"});
+  reply.end(JSON.stringify(remote({census:{test:1}}).body));
+  await recovery;
+  assert.equal(await a.evaluate(()=>JSON.parse(localStorage.getItem("siash_cloud_pending_v1")).state.census.test),99);
+ }finally{
+  await context?.close();await browser?.close();
+  if(server?.listening)await new Promise(resolve=>server.close(resolve));
+ }
 });
