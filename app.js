@@ -282,7 +282,9 @@ function restoreParkedCloudDraft(){
   const active=localStorage.getItem(SIASH_PENDING_KEY);
   if(active!==null&&active!==raw)return false;
   if(active===null)localStorage.setItem(SIASH_PENDING_KEY,raw);
-  return localStorage.getItem(SIASH_PENDING_KEY)===raw;
+  if(localStorage.getItem(SIASH_PENDING_KEY)!==raw||localStorage.getItem(key)!==raw)return false;
+  localStorage.removeItem(key);
+  return localStorage.getItem(key)===null&&localStorage.getItem(SIASH_PENDING_KEY)===raw;
  });
 }
 let cloudLoginReadSequence=0;
