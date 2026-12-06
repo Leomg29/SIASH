@@ -128,6 +128,22 @@ function cloudDraftEntries(){
  if(legacy)entries.push(legacy);
  return entries.sort((a,b)=>String(b.draft.updatedAt||"").localeCompare(String(a.draft.updatedAt||""))||b.key.localeCompare(a.key));
 }
+function cloudCacheContainsForeignActivity(user){
+ const ownDraftPrefix=cloudDraftPrefix(user);
+ const ownRecoveryKey=cloudRecoveryKey(user);
+ const parkedPrefix=SIASH_PENDING_KEY+":parked:";
+ for(let i=0;i<localStorage.length;i++){
+  const key=localStorage.key(i);
+  if(!key)continue;
+  if(key.startsWith(SIASH_DRAFT_PREFIX)&&!key.startsWith(ownDraftPrefix))return true;
+  if(key.startsWith(SIASH_PENDING_KEY+":recovery:")&&key!==ownRecoveryKey){
+   const raw=localStorage.getItem(key);
+   if(raw!==null&&JSON.parse(raw)?.user!==user)return true;
+  }
+  if(key.startsWith(parkedPrefix)&&key!==parkedPrefix+encodeURIComponent(user))return true;
+ }
+ return false;
+}
 function cloudPending({strict=false}={}){
  try{
   const entries=cloudDraftEntries();
@@ -409,6 +425,12 @@ async function cloudLoadAfterLogin(){
  }
  const localRaw=localStorage.getItem(STORE);
  if(localRaw){
+   // O cache compartilhado não prova autoria em um navegador já usado por outro plantão.
+   if(cloudCacheContainsForeignActivity(SESSION.user)){
+     SIASH_CLOUD.conflict=true;
+     updateCloudBadge("MIGRAÇÃO BLOQUEADA · cache local de autoria ambígua",true);
+     throw Error("Inicialização bloqueada: o cache local pode conter estado de outro usuário.");
+   }
    let initialized;
    try{
      initialized=await cloudJson("/api/state/init",{method:"PUT",body:JSON.stringify({payload:cloudPayload()})});

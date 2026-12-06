@@ -175,6 +175,18 @@ test('401 na consulta apos falha de PUT interrompe retry e preserva rascunho',as
  assert.match(h.status.textContent,/Sessão expirada/);
 });
 
+test('banco central vazio não autoriza migrar o cache de outro plantão',async()=>{
+ const h=harness({responses:[{status:200,body:{exists:false}}]});
+ assert.equal(h.eval('preserveCloudDraft("pending")'),true);
+ const bytes=[...h.data.entries()].find(([key])=>key.startsWith('siash_cloud_pending_v1:draft:'));
+ h.eval('SESSION={authenticated:true,user:"outro-plantao",role:"operational"}');
+ assert.equal(h.eval('cloudPending()'),null);
+ await assert.rejects(h.eval('cloudLoadAfterLogin()'),/cache local pode conter estado de outro usuário/);
+ assert.equal(h.requests.length,1);
+ assert.equal(h.requests[0].opts.method,undefined);
+ assert.equal(h.data.get(bytes[0]),bytes[1]);
+});
+
 test('migracao inicial utiliza revisao retornada pelo servidor',async()=>{
  const h=harness({responses:[{status:200,body:{exists:false}},{status:200,body:{ok:true,revision:7}}]});
  h.data.set('siash_utin_consolidada_v08',JSON.stringify({census:{test:1}}));
