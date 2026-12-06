@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {createExclusiveWebLocks} = require('./helpers/web-locks.cjs');
 
 // Testes da lógica real do início de app.js em sandbox sem rede e sem banco.
 const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
@@ -18,15 +19,15 @@ function harness({responses=[],initialPending=null}={}){
   const context={
     location:{protocol:'https:'},sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},
     localStorage:storage,document:{getElementById:id=>id==='cloud-status'?status:null},
-    navigator:{onLine:true},window:{addEventListener:(...args)=>events.push(args)},
+    navigator:{onLine:true,locks:createExclusiveWebLocks()},window:{addEventListener:(...args)=>events.push(args)},
     console:{error(){}},alert:()=>{},Date,JSON,Number,Math,
-    setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:()=>{},
+    setTimeout:fn=>{const entry={fn,active:true};timers.push(entry);return entry},clearTimeout:entry=>{if(entry)entry.active=false},
     fetch:async(url,opts)=>{requests.push({url,opts});const next=responses.shift();if(next instanceof Error)throw next;if(!next)throw Error('Unexpected request');return {ok:next.status>=200&&next.status<300,status:next.status,json:async()=>next.body}}
   };
   vm.createContext(context);
   vm.runInContext(cloudSource,context);
   vm.runInContext('S={census:{test:1}}; SESSION={authenticated:true,user:"enfermeiro-teste",role:"operational"}; SIASH_CLOUD.token="token-ficticio"; SIASH_CLOUD.revision=1; normalize=()=>{};loadSharedPending=()=>{};securityState=()=>({})',context);
-  async function tick(){const fn=timers.shift();assert.ok(fn,'Nenhum timer agendado');await fn();await new Promise(resolve=>setImmediate(resolve));}
+  async function tick(){let entry;while(timers.length&&!entry){const next=timers.shift();if(next.active)entry=next;}assert.ok(entry,'Nenhum timer agendado');entry.active=false;await entry.fn();await new Promise(resolve=>setImmediate(resolve));}
   return {context,data,requests,status,tick,eval:code=>vm.runInContext(code,context)};
 }
 test('consulta com deadline funciona sem AbortController e rejeita resposta tardia',async()=>{
@@ -372,14 +373,15 @@ test('three-way merge: insercoes concorrentes em listas sem ID sao bloqueadas',(
 test('DOM: conflito mesmo leito exige escolha antes do PUT conciliado',async()=>{
  const h=harness({responses:[
   {status:200,body:{exists:true,revision:2,payload:{state:{beds:[{n:1,patient:'RN-SERVIDOR'}]}}}},
-  {status:200,body:{revision:3}}
+  {status:200,body:{revision:3}},
+  {status:200,body:{exists:true,revision:3,payload:{state:{beds:[{n:1,patient:'RN-LOCAL'}]}}}}
  ]});
  const els=new Map();
  const make=()=>({hidden:false,disabled:false,textContent:'',value:'',children:[],onclick:null,onchange:null,appendChild(x){this.children.push(x)},replaceChildren(){this.children=[]}});
  for(const id of ['cloud-conflict-panel','cloud-conflict-local','cloud-conflict-remote','cloud-conflict-message','cloud-conflict-refresh','cloud-conflict-close','cloud-conflict-confirm','cloud-conflict-resolutions'])els.set(id,make());
  h.context.document.getElementById=id=>els.get(id)||null;
  h.context.document.createElement=()=>make();
- h.eval('renderAll=()=>{};S={beds:[{n:1,patient:"RN-LOCAL"}]};cloudSetBase({beds:[{n:1,patient:"RN-BASE"}]});preserveCloudDraft("conflict");SIASH_CLOUD.conflict=true');
+ await h.eval('renderAll=()=>{};S={beds:[{n:1,patient:"RN-LOCAL"}]};cloudSetBase({beds:[{n:1,patient:"RN-BASE"}]});preserveCloudDraft("conflict");SIASH_CLOUD.conflict=true');
  await h.eval('showCloudConflictPanel()');
  const button=els.get('cloud-conflict-confirm');
  assert.equal(button.disabled,true,'mesmo campo exige decisão explícita');

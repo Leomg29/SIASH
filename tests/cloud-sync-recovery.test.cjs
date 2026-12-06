@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {createExclusiveWebLocks} = require('./helpers/web-locks.cjs');
 
 // Testes da lógica real do início de app.js em sandbox sem rede e sem banco.
 const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
@@ -13,22 +14,12 @@ function harness({responses=[],initialPending=null}={}){
   const data = new Map();
   if(initialPending)data.set('siash_cloud_pending_v1',JSON.stringify(initialPending));
   const storage={getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,String(v)),removeItem:k=>data.delete(k)};
-  const events=[], requests=[], timers=[], cancelled=new Set(), lockTails=new Map();
-  // Independent, FIFO exclusive Web Locks per simulated browser instance.
-  const lockAPI={request(name,options,callback){
-    assert.equal(options.mode,"exclusive");
-    const prior=lockTails.get(name)||Promise.resolve();
-    let release;const tail=new Promise(resolve=>{release=resolve});
-    lockTails.set(name,tail);
-    return prior.then(()=>callback({name,mode:"exclusive"})).finally(()=>{
-      release();if(lockTails.get(name)===tail)lockTails.delete(name);
-    });
-  }};
+  const events=[], requests=[], timers=[], cancelled=new Set();
   const status={textContent:'',classList:{toggle(){}}};
   const context={
     location:{protocol:'https:'},sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},
     localStorage:storage,document:{getElementById:id=>id==='cloud-status'?status:null},
-    navigator:{onLine:true,locks:lockAPI},window:{addEventListener:(...args)=>events.push(args)},
+    navigator:{onLine:true,locks:createExclusiveWebLocks()},window:{addEventListener:(...args)=>events.push(args)},
     console:{error(){}},alert:()=>{},Date,JSON,Number,Math,
     setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:id=>{cancelled.add(id)},
     fetch:async(url,opts)=>{requests.push({url,opts});const next=responses.shift();if(next instanceof Error)throw next;if(!next)throw Error('Unexpected request');return {ok:next.status>=200&&next.status<300,status:next.status,json:async()=>next.body}}
@@ -125,6 +116,7 @@ test("sem Web Locks recusa remover e alerta o autor",async()=>{
 test("chave opaca não revela conteúdo clínico e mantém uma cópia",async()=>{
  const data={census:{test:1},clinicalMarker:"RN_TEST_SYNTHETIC"};
  const h=harness({initialPending:draft(data),responses:[remote(data)]});
+ h.eval("S="+JSON.stringify(data));
  await h.eval("recoverCloudPending()");
  const keys=[...h.data.keys()].filter(k=>k.startsWith("siash_cloud_pending_v1:recovery:"));
  assert.equal(keys.length,1);

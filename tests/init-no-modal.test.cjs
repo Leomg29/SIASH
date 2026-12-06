@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {createExclusiveWebLocks} = require('./helpers/web-locks.cjs');
 
 // Testes da lógica real do início de app.js em sandbox sem rede e sem banco.
 const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
@@ -18,7 +19,7 @@ function harness({responses=[],initialPending=null}={}){
   const context={
     location:{protocol:'https:'},sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},
     localStorage:storage,document:{getElementById:id=>id==='cloud-status'?status:null},
-    navigator:{onLine:true},window:{addEventListener:(...args)=>events.push(args)},
+    navigator:{onLine:true,locks:createExclusiveWebLocks()},window:{addEventListener:(...args)=>events.push(args)},
     console:{error(){}},alert:message=>alerts.push(message),confirm:message=>{confirms.push(message);return confirms.length===1},Date,JSON,Number,Math,
     setTimeout:fn=>{const entry={fn,active:true};timers.push(entry);return entry},clearTimeout:entry=>{if(entry)entry.active=false},
     fetch:async(url,opts)=>{requests.push({url,opts});const next=responses.shift();if(next instanceof Error)throw next;if(!next)throw Error('Unexpected request');return {ok:next.status>=200&&next.status<300,status:next.status,json:async()=>next.body}}
