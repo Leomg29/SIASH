@@ -46,5 +46,30 @@ test("PR96 isolated PostgreSQL: append-only histories, atomic rollback and stale
   assert.match(final.rows[0].payload.state.movements[1].id,/^[0-9a-f-]{36}$/);
   assert.equal(final.rows[0].payload.state.movements[1].timeZone,"America/Sao_Paulo");
   assert.deepEqual(final.rows[0].payload.state.bedMoves[0],state.bedMoves[0]);
+  // PostgreSQL jsonb rejects U+0000 on UPDATE, after the history INSERT.
+  const next=clone(final.rows[0].payload),s=next.state;
+  const when="2026-12-12T17:47:00.000Z",baseRevision=2;
+  s.beds[0].profile="Intermediário";
+  s.profileHistory.push({when,baseRevision,bed:1,rn:"RN-CI-96",from:"Intensivo",to:"Intermediário",note:""});
+  s.events=[{when,baseRevision,bed:"1",type:"Alteração de perfil assistencial",text:"Perfil alterado de Intensivo para Intermediário, sem mudança física de leito."}];
+  s.shiftEvents=[{...s.events[0],shiftId:"legado"}];
+  const broken=clone(next);
+  broken.state.profileHistory.at(-1).note="\u0000";
+  const count=async()=>Number((await db.query("SELECT count(*) AS n FROM siash_state_history")).rows[0].n);
+  const n=await count();
+  assert.equal((await put(broken,2)).status,503);
+  assert.equal(await count(),n);
+  assert.deepEqual((await db.query("SELECT revision,payload FROM siash_state WHERE id=1")).rows,final.rows);
+  const attempts=await Promise.all([put(next,2),put(next,2)]);
+  assert.deepEqual(attempts.map(x=>x.status).sort(),[200,409]);
+  assert.equal(await count(),n+1);
+  const remote=(await db.query("SELECT revision,payload FROM siash_state WHERE id=1")).rows[0];
+  assert.equal(Number(remote.revision),3);
+  const result=remote.payload.state;
+  assert.equal(result.profileHistory.length,2);
+  assert.equal(result.shiftEvents.length,1);
+  assert.equal(result.profileHistory[1].recordedBy,username);
+  assert.equal(result.profileHistory[1].recordedAt,result.shiftEvents[0].recordedAt);
+  assert.deepEqual(result.events,s.events);
  }finally{child.kill("SIGTERM");await db.end()}
 });

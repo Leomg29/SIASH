@@ -483,14 +483,16 @@ app.put("/api/state",auth,async(req,res)=>{
     const {validateShiftMutation,stampShiftMutation}=require("./shift-care-integrity.cjs");
     const shiftVerdict=validateShiftMutation(cur.rows[0].payload,payload);
     if(!shiftVerdict.ok){await client.query("ROLLBACK");return res.status(422).json({error:shiftVerdict.code,path:shiftVerdict.path});}
-    const shiftEventStamps=stampShiftMutation(cur.rows[0].payload,payload,req.user.u);
+
     // PR #96: validate bed-state changes and immutable movement histories before any writes.
     const {validateBedMovementMutation}=require("./bed-movement-integrity.cjs");
-    const bedAudit=validateBedMovementMutation(cur.rows[0].payload,payload);
+    const bedAudit=validateBedMovementMutation(cur.rows[0].payload,payload,current);
     if(!bedAudit.ok){await client.query("ROLLBACK");return res.status(422).json({error:bedAudit.code,path:bedAudit.path,message:"Integridade de leitos e movimentações: operação rejeitada; confira os dados sem modificar históricos."});}
     // Authoritative event identity and provenance are assigned only after integrity validation.
     const {stampNewEvents}=require("./bed-movement-integrity.cjs");
-    const stamped=stampNewEvents(cur.rows[0].payload,payload,req.user.u);
+    const officialTime=new Date();
+    const shiftEventStamps=stampShiftMutation(cur.rows[0].payload,payload,req.user.u,officialTime);
+    const stamped=stampNewEvents(cur.rows[0].payload,payload,req.user.u,officialTime);
     if(!stamped.ok){await client.query("ROLLBACK");return res.status(422).json({error:stamped.code,path:stamped.path});}
     // PR #97: PICC lifecycle is append-only, including legacy entries without UUID.
     const {validatePiccMutation,stampPiccEvents}=require("./picc-lifecycle-integrity.cjs");
@@ -548,7 +550,11 @@ app.put("/api/state",auth,async(req,res)=>{
     const updated=await client.query("UPDATE siash_state SET payload=$1,updated_at=NOW(),updated_by=$2,revision=revision+1 WHERE id=1 RETURNING revision,updated_at",[payload,req.user.u]);
     await client.query("COMMIT");
     return res.json({ok:true,census_conference_stamps:newDaily.filter(d=>d?.censusConference&&!oldDaily.find(o=>o?.date===d.date)?.censusConference).map(d=>({date:d.date,conference:d.censusConference})),shift_event_stamps:shiftEventStamps,picc_event_stamps:piccEventStamps,bed_event_stamps:Object.fromEntries(["bedMoves","profileHistory","movements"].map(key=>[key,(payload.state?.[key]||[]).slice((cur.rows[0].payload?.state?.[key]||[]).length).map((event,i)=>({index:i+(cur.rows[0].payload?.state?.[key]||[]).length,event}))])),revision:Number(updated.rows[0].revision),updated_at:updated.rows[0].updated_at,pipa_cancellations:pipaAudit.events.map(e=>({index:e.index,cancelledAt:payload.state.pipa[e.index].cancelledAt,cancelledBy:req.user.u,cancelReason:payload.state.pipa[e.index].cancelReason}))});
-  }catch(e){try{await client.query("ROLLBACK")}catch(_){}throw e}finally{client.release()}
+  }catch(e){
+    try{await client.query("ROLLBACK")}catch(_){}
+    console.error("state transaction failed",e.code||"unknown");
+    return res.status(503).json({error:"Persistência não confirmada. Confira a revisão antes de reenviar."});
+  }finally{client.release()}
 });
 // Complementary correction: append-only audit; never mutates an original PIPA row.
 app.post("/api/pipa/rectifications",auth,async(req,res)=>{

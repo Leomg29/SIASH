@@ -55,7 +55,7 @@ test("PR99 Chromium: shift warning, closure, immutable history, care and HTTP409
   assert.equal(await page.evaluate(()=>S.checklistHistory.length),1);
  }finally{await browser?.close();child.kill("SIGTERM")}
 });
-for(const move of [false,true]) test(move?"Remanejamento 05 → 06 após reconexão sem recarregar":"Perfil offline do leito 05 e confirmação de auditoria",{skip:process.env.SIASH_ISOLATED_CI!=="1",timeout:120000},async()=>{
+for(const move of [false,true,"conflict"]) test(move==="conflict"?"942 Chromium · perfil offline e remanejamento concorrente em dois contextos":move?"Remanejamento 05 → 06 após reconexão sem recarregar":"Perfil offline do leito 05 e confirmação de auditoria",{skip:process.env.SIASH_ISOLATED_CI!=="1",timeout:120000},async()=>{
  assert.match(process.env.DATABASE_URL||"",/siash_ci/);
  const {Pool}=require("pg"),bcrypt=require("bcryptjs"),db=new Pool({connectionString:process.env.DATABASE_URL,ssl:false});
  const port=18928,url="http://127.0.0.1:"+port;
@@ -130,6 +130,46 @@ for(const move of [false,true]) test(move?"Remanejamento 05 → 06 após reconex
   assert.match(outcome.labels[1],/428/);
   assert.match(outcome.labels[2],/422/);
   await other.close();
+  if(move==="conflict"){
+   assert.doesNotMatch(await page.locator("#cloud-status").textContent(),/Sincronizado/);
+   const peer=await browser.newPage();
+   peer.on("dialog",d=>d.accept());
+   await peer.goto(url);
+   const saved=peer.waitForResponse(r=>r.url()===url+"/api/state"&&r.request().method()==="PUT");
+   await peer.evaluate(({state,username,token})=>{
+    S=state;SESSION={authenticated:true,user:username,role:"operational"};
+    Object.assign(SIASH_CLOUD,{enabled:true,token,revision:1,conflict:false});
+    cloudSetBase(S);renderAll();
+    $("move-origin").value="5";$("move-target").value="6";$("move-bed-form").requestSubmit();
+   },{state,username,token});
+   assert.equal((await saved).status(),200);
+   await peer.waitForFunction(()=>!SIASH_CLOUD.syncing&&SIASH_CLOUD.revision===2);
+   assert.match(await peer.locator("#cloud-status").textContent(),/Sincronizado/);
+   assert.doesNotMatch(await peer.locator("#bed-sync-status").textContent(),/Sincronizando/);
+   const snapshot=async()=>(await db.query("SELECT revision,payload,(SELECT count(*) FROM siash_state_history) AS snapshots FROM siash_state WHERE id=1")).rows[0];
+   const before=await snapshot(),central=before.payload.state;
+   assert.equal(central.beds[5].profile,"Intermediário");
+   assert.equal(central.bedMoves[0].recordedAt,central.shiftEvents[0].recordedAt);
+   const put=(state,base_revision)=>fetch(url+"/api/state",{method:"PUT",headers,body:JSON.stringify({base_revision,payload:{state,security:{}}})});
+   assert.equal((await put(draft.state,1)).status,409);
+   assert.equal((await put({...central,profileHistory:draft.state.profileHistory},2)).status,422);
+   await page.context().setOffline(false);
+   await page.evaluate(async()=>{await recoverCloudPending();await showCloudConflictPanel()});
+   assert.doesNotMatch(await page.locator("#bed-sync-status").textContent(),/Falha de conexão|Sincronizado/);
+   for(let i=0;i<2;i++){
+    assert.equal(await page.locator("#cloud-conflict-confirm").isDisabled(),true);
+    assert.match(await page.locator("#cloud-conflict-message").textContent(),/internação/);
+    assert.match(await page.locator("#cloud-conflict-resolutions").textContent(),/Leito 6 · RN-05 · Intermediário/);
+    assert.equal(await page.locator("#cloud-conflict-resolutions select").count(),0);
+    await page.evaluate(()=>discardCloudPendingDraft());
+    assert.deepEqual(await page.evaluate(()=>cloudPending()),draft);
+    if(!i)await page.evaluate(()=>showCloudConflictPanel());
+   }
+   await page.evaluate(()=>{SESSION={...SESSION,user:"outro"}});
+   assert.notEqual(await page.evaluate(()=>cloudPending()?.user),username);
+   assert.deepEqual(await snapshot(),before);
+   return;
+  }
   await page.context().setOffline(false);
   await page.evaluate(async()=>{
    renderClock();await showCloudConflictPanel();

@@ -91,3 +91,66 @@ test("server stamps are authoritative and do not alter legacy events",()=>{
  assert.notEqual(after.state.movements[1].id,"forged");
  assert.equal(after.state.movements[1].timeZone,"America/Sao_Paulo");
 });
+
+const shift=require("../shift-care-integrity.cjs");
+const source=require("node:fs").readFileSync(require.resolve("../app.js"),"utf8");
+const merge942=Function(source.slice(source.indexOf("function cloudThreeWayMerge"),source.indexOf("const SIASH_PENDING_KEY"))+source.slice(source.indexOf("function cloudStatesEqual"),source.indexOf("// Only envelope"))+";return cloudThreeWayMerge")();
+function fixture942(){
+ const base={beds:beds(),events:[],shiftEvents:[],bedMoves:[],profileHistory:[]};
+ Object.assign(base.beds[5],{rn:"RN-T",profile:"Intermediário",status:"Ocupado"});
+ const local=structuredClone(base),server=structuredClone(base),when="2026-12-12T17:47:00.000Z",baseRevision=92;
+ local.beds[5].profile="Intensivo";
+ local.profileHistory.push({bed:6,rn:"RN-T",from:"Intermediário",to:"Intensivo",when,baseRevision,note:""});
+ Object.assign(server.beds[4],base.beds[5],{n:5,note:"B"});
+ Object.assign(server.beds[5],base.beds[4],{n:6});
+ server.bedMoves.push({origin:6,target:5,rn:"RN-T",profile:"Intermediário",when,baseRevision,note:"B"});
+ for(const [s,type,bed,text] of [[local,"Alteração de perfil assistencial","6","Perfil alterado de Intermediário para Intensivo, sem mudança física de leito."],[server,"Remanejamento físico de leito","5","RN remanejado fisicamente do leito 6 para o leito 5, mantendo perfil Intermediário."]]){
+  s.events.push({type,bed,text,when,baseRevision});s.shiftEvents.push({shiftId:"legado",...s.events[0]});
+ }
+ shift.stampShiftMutation(wrap(base),wrap(server),"teste");
+ require("../bed-movement-integrity.cjs").stampNewEvents(wrap(base),wrap(server),"teste");
+ return {base,local,server};
+}
+for(const events of ["local","server"])for(const shiftEvents of ["local","server"])test("942 rev93 "+events+"/"+shiftEvents,()=>{
+ const f=fixture942(),p=merge942(f.base,f.local,f.server);
+ assert.deepEqual(p.conflicts.map(c=>c.path).sort(),["events","shiftEvents"]);
+ assert.deepEqual(p.state.beds,f.server.beds);
+ assert.equal(p.state.profileHistory.length,1);
+ const next=wrap({...p.state,events:f[events].events,shiftEvents:f[shiftEvents].shiftEvents}),prev=wrap(f.server);
+ assert.ok(!shift.validateShiftMutation(prev,next).ok||!check(prev,next,93).ok);
+});
+test("942 snapshot válido, reenvio idempotente e carimbos imutáveis",()=>{
+ const {base,local}=fixture942();
+ assert.ok(check(wrap(base),wrap(local),92).ok);
+ shift.stampShiftMutation(wrap(base),wrap(local),"teste");
+ require("../bed-movement-integrity.cjs").stampNewEvents(wrap(base),wrap(local),"teste");
+ assert.ok(check(wrap(local),wrap(structuredClone(local)),93).ok);
+ const edited=structuredClone(local);edited.profileHistory[0].recordedAt="edit";
+ assert.equal(check(wrap(local),wrap(edited),93).code,"BED_HISTORY_IMMUTABLE");
+ edited.shiftEvents[0].text="edit";
+ assert.equal(shift.validateShiftMutation(wrap(local),wrap(edited)).code,"SHIFT_HISTORY_IMMUTABLE");
+});
+for(const [name,edit] of Object.entries({
+ "histórico órfão":s=>s.beds[5].profile="Intermediário",
+ "evento órfão":s=>{s.profileHistory=[];s.beds[5].profile="Intermediário"},
+ "duplicação":s=>s.profileHistory.push({...s.profileHistory[0]}),
+ "autoria forjada":s=>s.profileHistory[0].recordedBy="outro",
+ "hora alterada":s=>s.events[0].when="2021-01-01T00:00:00.000Z",
+ "plantão errado":s=>s.shiftEvents[0].shiftId="outro",
+ "texto adulterado":s=>s.shiftEvents[0].text="adulterado",
+ "sem auditoria":s=>s.shiftEvents=[],
+ "identidade divergente":s=>s.beds[5].rn="RN-B",
+ "metadado de internação trocado":s=>s.beds[5].episodeId="outro"
+}))test("942 bloqueia "+name,()=>{
+ const {base,local}=fixture942();edit(local);
+ assert.equal(check(wrap(base),wrap(local),92).ok,false);
+});
+for(const [name,edit] of Object.entries({
+ "alta":b=>Object.assign(b,{status:"Livre",rn:""}),
+ "nova admissão":b=>b.rn="RN-B",
+ "remanejamentos sucessivos com retorno":()=>{},
+ "perfil simultâneo":b=>b.profile="Intensivo"
+}))test("942 revisão obsoleta após "+name,()=>{
+ const {base,local}=fixture942();edit(base.beds[5]);
+ assert.equal(check(wrap(base),wrap(local),94).ok,false);
+});
