@@ -643,6 +643,31 @@ function scheduleCloudSaveRetry(){
  cloudSaveTimer=setTimeout(()=>{if(!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict)scheduleCloudSave({retry:true})},450);
 }
 let cloudConflictView=0;
+// Reconcile only server-owned metadata on appended records. The subsequent GET
+// must still match the entire proposed state, including all clinical fields.
+function applyReconciliationStamps(merged,base,response,user){
+ for(const [group,keys] of [
+  [response.shift_event_stamps,["shiftEvents","checklistHistory","careHistory","shiftHistory"]],
+  [response.bed_event_stamps,["profileHistory","bedMoves","movements"]]
+ ]){
+  for(const key of keys){
+   const first=base[key]?.length||0;
+   for(let i=first;i<(merged[key]?.length||0);i++){
+    const stamp=group?.[key]?.[i-first];
+    const event=stamp?.event;
+    if(stamp?.index!==i||!event?.id||event.recordedBy!==user||!Number.isFinite(Date.parse(event.recordedAt))||event.timeZone!=="America/Sao_Paulo")
+     throw Error("Auditoria não confirmada em "+key);
+    const expected={...merged[key][i]};
+    const fields=["id","recordedBy","recordedAt","timeZone"];
+    if(group===response.bed_event_stamps)fields.push("recordedAtSaoPaulo");
+    if(key==="shiftHistory")fields.push("closedAt");
+    for(const field of fields)expected[field]=event[field];
+    if(!cloudStatesEqual(expected,event))throw Error("Divergência em "+key);
+    merged[key][i]=expected;
+   }
+  }
+ }
+}
 async function showCloudConflictPanel(){
  const panel=document.getElementById("cloud-conflict-panel");
  if(!panel)return;
@@ -847,6 +872,7 @@ async function showCloudConflictPanel(){
     try{
      const response=await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:{state:merged,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()},base_revision:remoteRevision})});
      if(SIASH_CLOUD.editGeneration!==localGeneration){await preserveCloudDraft("merge-concurrent-edit");SIASH_CLOUD.conflict=true;updateCloudBadge("Nova edição durante conciliação · rascunho protegido",true);return}
+     applyReconciliationStamps(merged,remoteState,response,user);
      const confirmed=await cloudConflictRead();
      if(!isCurrent())throw Error("O rascunho mudou durante a confirmação.");
      if(!Number.isSafeInteger(response.revision)||response.revision!==remoteRevision+1||!confirmed.exists||confirmed.revision!==response.revision||!cloudStatesEqual(confirmed.payload?.state,merged))throw Error("O estado reconciliado precisa ser conferido.");
@@ -1060,6 +1086,10 @@ function save(){
 }
 function shiftUid(){return crypto.randomUUID()}
 function shiftAudit(kind,data){const key=kind==="checklist"?"checklistHistory":kind==="care"?"careHistory":"shiftEvents";S[key].push({shiftId:S.shiftId||"legado",...data})}
+function addBedShiftEvent(event){
+ shiftAudit("event",{type:event.type,bed:event.bed,text:event.text});
+ S.events.unshift(event);
+}
 function shiftAlerts(){const pending=S.checklist.filter(x=>x.status==="Pendente"||x.status==="Não realizado").length;const critical=sharedPending.filter(x=>x.priority==="Crítica"&&x.status!=="Concluída").length;return {pending,critical}}
 function showShiftHistory(){const rows=S.shiftHistory.map(x=>`<div class="event"><strong>${safe(x.shiftId)} · ${safe(x.closedAt||"Aguardando carimbo do servidor")}</strong> · ${safe(x.recordedBy||"Legado")}<br>Eventos: ${(x.events||[]).map(e=>safe(e.text)).join("; ")||"Sem eventos"}<br>Checklist: ${(x.checklist||[]).map(c=>safe(c.text)+": "+safe(c.status)).join("; ")||"Sem registros"}<br>SAE operacional: ${Object.keys(x.care||{}).map(b=>"Leito "+safe(b)+" — "+safe(x.care[b]?.episodeRn||"Legado")).join("; ")||"Sem registros"}</div>`).join("");$("shift-history").innerHTML=rows||"<p class=muted>Sem plantões encerrados.</p>"}
 function currentMonth(){return monthOf(todayISO())}
@@ -2099,12 +2129,12 @@ $("profile-form").addEventListener("submit",e=>{
  b.profile=newp;
  const note=$("profile-note").value.trim();
  S.profileHistory.push({when:nowBR(),bed:n,rn:b.rn,from:old,to:newp,note});
- S.events.unshift({when:nowBR(),type:"Alteração de perfil assistencial",bed:String(n),text:`Perfil alterado de ${old} para ${newp}, sem mudança física de leito.`});
+ addBedShiftEvent({when:nowBR(),type:"Alteração de perfil assistencial",bed:String(n),text:`Perfil alterado de ${old} para ${newp}, sem mudança física de leito.`});
  $("profile-note").value="";
  save();
  alert(`Perfil do RN no Leito ${pad(n)} alterado para ${newp}. O RN permaneceu no mesmo leito.`);
 })
-$("move-bed-form").addEventListener("submit",e=>{e.preventDefault();const o=+$("move-origin").value,t=+$("move-target").value;if(!o||!t||o===t)return alert("Selecione leitos diferentes.");const a=S.beds.find(x=>x.n===o),b=S.beds.find(x=>x.n===t);if(a.status!=="Ocupado")return alert("O leito de origem precisa estar ocupado.");if(!String(a.rn||"").trim())return alert("Identifique o RN no leito de origem antes de remanejar.");if(b.status!=="Livre")return alert("O leito de destino precisa estar livre.");const rn=a.rn,profile=a.profile;if(!window.confirm(`Confirmar remanejamento físico?\nRN: ${rn}\nOrigem: leito ${pad(o)}\nDestino: leito ${pad(t)} (Livre)\nPerfil preservado: ${profile}`))return;b.status="Ocupado";b.rn=rn;b.profile=profile;b.note=$("move-note").value.trim()||`Remanejado do leito ${o}`;a.status="Livre";a.rn="";a.note="";a.profile="Intensivo";S.bedMoves.push({when:nowBR(),origin:o,target:t,rn,profile,note:$("move-note").value.trim()});S.events.unshift({when:nowBR(),type:"Remanejamento físico de leito",bed:String(t),text:`RN remanejado fisicamente do leito ${o} para o leito ${t}, mantendo perfil ${profile}.`});$("move-note").value="";save();alert("Remanejamento físico registrado. O perfil assistencial do RN foi mantido.")})
+$("move-bed-form").addEventListener("submit",e=>{e.preventDefault();const o=+$("move-origin").value,t=+$("move-target").value;if(!o||!t||o===t)return alert("Selecione leitos diferentes.");const a=S.beds.find(x=>x.n===o),b=S.beds.find(x=>x.n===t);if(a.status!=="Ocupado")return alert("O leito de origem precisa estar ocupado.");if(!String(a.rn||"").trim())return alert("Identifique o RN no leito de origem antes de remanejar.");if(b.status!=="Livre")return alert("O leito de destino precisa estar livre.");const rn=a.rn,profile=a.profile;if(!window.confirm(`Confirmar remanejamento físico?\nRN: ${rn}\nOrigem: leito ${pad(o)}\nDestino: leito ${pad(t)} (Livre)\nPerfil preservado: ${profile}`))return;b.status="Ocupado";b.rn=rn;b.profile=profile;b.note=$("move-note").value.trim()||`Remanejado do leito ${o}`;a.status="Livre";a.rn="";a.note="";a.profile="Intensivo";S.bedMoves.push({when:nowBR(),origin:o,target:t,rn,profile,note:$("move-note").value.trim()});addBedShiftEvent({when:nowBR(),type:"Remanejamento físico de leito",bed:String(t),text:`RN remanejado fisicamente do leito ${o} para o leito ${t}, mantendo perfil ${profile}.`});$("move-note").value="";save();alert("Remanejamento físico registrado. O perfil assistencial do RN foi mantido.")})
 $("mv-type").addEventListener("change",updateMovementFields)
 $("movement-form").addEventListener("submit",e=>{e.preventDefault();S.movements.push({when:nowBR(),type:$("mv-type").value,bedtype:$("mv-bedtype").value,context:$("mv-context").disabled?"":$("mv-context").value.trim(),note:$("mv-note").value.trim()});$("mv-note").value="";save()})
 $("care-save").addEventListener("click",()=>{const bed=$("care-bed").value;if(!bed)return alert("Selecione o leito.");const current=S.beds.find(x=>String(x.n)===String(bed));if(current?.status!=="Ocupado"||!String(current?.rn||"").trim())return alert("Selecione um leito ocupado com referência do episódio/RN.");const previous=structuredClone(S.care[bed]||null);if(previous?.episodeRn&&previous.episodeRn!==current.rn){alert("Mudança de ocupação detectada: SAE anterior permanece vinculada ao episódio anterior. Confira manualmente o histórico; nenhum estado será copiado.");return;}const next={sae:$("care-sae").value,evol:$("care-evol").value,multi:$("care-multi").value,updated:nowBR(),episodeRn:current?.rn||""};shiftAudit("care",{bed,episodeRn:current?.rn||"",previous,next});S.care[bed]=next;save()})
