@@ -1,10 +1,10 @@
 "use strict";
 const crypto=require("node:crypto");
 const arr=x=>Array.isArray(x)?x:[];
-const stable=x=>JSON.stringify(x);
+// JSONB may reorder object keys. Preserve types, array order and every audit field.
+const {isDeepStrictEqual:same}=require("node:util");
 const bad=(code,path)=>({ok:false,code,path});
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x);
-const same=(a,b)=>stable(a)===stable(b);
 function validateShiftMutation(previous,next){
  const old=previous?.state||{},cur=next?.state||{};
  for(const key of ["shiftHistory","checklistHistory","careHistory","shiftEvents"]){

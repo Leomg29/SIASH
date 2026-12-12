@@ -15,3 +15,38 @@ test("legado sem UUID continua consultável e preservado",()=>{const a=w({events
 test("bloqueia snapshot de encerramento adulterado",()=>{const a=base(),b=copy(a);b.state.shiftClosed=true;b.state.shiftHistory.push({shiftId:shift,events:[],checklist:copy(a.state.checklist),care:copy(a.state.care)});assert.equal(v(a,b).code,"SHIFT_CLOSURE_SNAPSHOT_INVALID")});
 test("não aceita encerramento sem histórico",()=>{const a=base(),b=copy(a);b.state.shiftClosed=true;assert.equal(v(a,b).code,"SHIFT_CLOSURE_REQUIRED")});
 test("novo turno após encerramento preserva o histórico anterior",()=>{const a=base();a.state.shiftClosed=true;a.state.shiftHistory=[{shiftId:shift,events:copy(a.state.events),checklist:copy(a.state.checklist),care:copy(a.state.care),closedAt:"2026-11-22T12:00:00Z"}];const b=copy(a);b.state.shiftId="73f2c4b0-fc75-4bca-9b68-216e2fd9457c";b.state.shiftClosed=false;b.state.events=[];assert.equal(v(a,b).ok,true)});
+
+test("Reconexão e remanejamento preservam os carimbos apesar da ordem das chaves JSONB",()=>{
+ const before=base(), local=copy(before);
+ local.state.shiftEvents.push({shiftId:shift,type:"Perfil",bed:"5",text:"Intermediário"});
+ stamp(before,local,"autor.teste");
+ const db=copy(local), event=db.state.shiftEvents[0];
+ db.state.shiftEvents[0]=Object.fromEntries(Object.entries(event).reverse());
+ local.state.events.unshift({text:"Transferência 05 → 06"});
+ local.state.shiftEvents.push({shiftId:shift,type:"Remanejamento",bed:"6",text:"05 → 06"});
+ assert.deepEqual(v(db,local),{ok:true});
+ for(const key of Object.keys(event)){
+  const changed=copy(local);
+  changed.state.shiftEvents[0][key]+="!";
+  assert.deepEqual(v(db,changed),{ok:false,code:"SHIFT_HISTORY_IMMUTABLE",path:"shiftEvents.0"});
+ }
+ const forged=copy(local);
+ forged.state.shiftEvents[1].recordedBy="outro";
+ assert.equal(v(db,forged).code,"SHIFT_PROVENANCE_CLIENT_FORBIDDEN");
+});
+
+test("Históricos aceitam chaves aninhadas reordenadas e rejeitam mudança de tipo, ordem e campos",()=>{
+ for(const key of ["shiftHistory","checklistHistory","careHistory","shiftEvents"]){
+  const previous=base();
+  previous.state[key]=[{items:[{a:1,b:null},2]},{items:[]}];
+  const next=copy(previous);
+  next.state[key][0].items[0]={b:null,a:1};
+  assert.ok(v(previous,next).ok);
+  for(const mutate of [h=>h.reverse(),h=>h[0].items.reverse(),h=>delete h[0].items[0].b,
+   h=>h[0].items[0].a="1",h=>h[0].items[0].extra=false]){
+   const altered=copy(next);
+   mutate(altered.state[key]);
+   assert.equal(v(previous,altered).code,"SHIFT_HISTORY_IMMUTABLE");
+  }
+ }
+});

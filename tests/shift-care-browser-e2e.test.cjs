@@ -55,7 +55,7 @@ test("PR99 Chromium: shift warning, closure, immutable history, care and HTTP409
   assert.equal(await page.evaluate(()=>S.checklistHistory.length),1);
  }finally{await browser?.close();child.kill("SIGTERM")}
 });
-test("Perfil offline do leito 05 e confirmação de auditoria",{skip:process.env.SIASH_ISOLATED_CI!=="1",timeout:120000},async()=>{
+for(const move of [false,true]) test(move?"Remanejamento 05 → 06 após reconexão sem recarregar":"Perfil offline do leito 05 e confirmação de auditoria",{skip:process.env.SIASH_ISOLATED_CI!=="1",timeout:120000},async()=>{
  assert.match(process.env.DATABASE_URL||"",/siash_ci/);
  const {Pool}=require("pg"),bcrypt=require("bcryptjs"),db=new Pool({connectionString:process.env.DATABASE_URL,ssl:false});
  const port=18928,url="http://127.0.0.1:"+port;
@@ -138,6 +138,38 @@ test("Perfil offline do leito 05 e confirmação de auditoria",{skip:process.env
    await btn.onclick();
   });
   assert.equal(await page.evaluate(()=>cloudPending()),null,await page.locator("#cloud-conflict-message").textContent());
+  if(move){
+   const before=(await (await fetch(url+"/api/state",{headers})).json()).payload.state;
+   assert.equal(before.shiftEvents.length,1);
+   const response=page.waitForResponse(r=>r.url()===url+"/api/state"&&r.request().method()==="PUT");
+   await page.evaluate(()=>{
+    $("move-origin").value="5";$("move-target").value="6";
+    $("move-bed-form").requestSubmit();
+   });
+   const put=await response;
+   assert.equal(put.status(),200,await put.text());
+   await page.waitForFunction(()=>!SIASH_CLOUD.syncing&&SIASH_CLOUD.revision===3);
+   assert.equal(await page.evaluate(()=>cloudPending()),null);
+   await page.reload();
+   const after=await page.evaluate(()=>S);
+   assert.equal(after.beds[4].status,"Livre");
+   assert.equal(after.beds[5].rn,"RN-05");
+   assert.equal(after.beds[5].profile,"Intensivo");
+   assert.deepEqual(after.profileHistory,before.profileHistory);
+   assert.equal(after.bedMoves.length,1);
+   assert.equal(after.bedMoves[0].recordedBy,username);
+   assert.equal(after.shiftEvents.length,2);
+   assert.deepEqual(after.shiftEvents[0],before.shiftEvents[0]);
+   const event=after.shiftEvents[1];
+   assert.equal(event.recordedBy,username);
+   assert.equal(event.shiftId,shiftId);
+   assert.ok(event.id&&event.recordedAt&&event.id!==after.shiftEvents[0].id);
+   const remote=await (await fetch(url+"/api/state",{headers})).json();
+   assert.equal(remote.revision,3);
+   assert.deepEqual(remote.payload.state.shiftEvents,after.shiftEvents);
+   assert.deepEqual(remote.payload.state.bedMoves,after.bedMoves);
+   return;
+  }
   await page.reload();
   const saved=await page.evaluate(()=>S);
   assert.equal(saved.beds[4].profile,"Intensivo");
