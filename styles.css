@@ -145,3 +145,12 @@ label small{display:block;margin-top:4px;color:#7b6f68;font-size:11px;line-heigh
 /* Indicadores: aviso de cobertura fora da tabela com rolagem horizontal. */
 .indicator-coverage-alert{display:block;max-width:100%;box-sizing:border-box;margin:12px 0 16px;padding:14px 16px;border:1px solid #c9d8e8;border-radius:12px;background:#edf4fc;color:#29465f;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
 .indicator-coverage-alert[hidden]{display:none}
+
+.topbar,.topbar .top-actions{flex-wrap:wrap}
+.topbar>*{min-width:0;max-width:100%;overflow-wrap:anywhere;box-sizing:border-box}
+.topbar .cloud-status{margin-left:0;white-space:normal;border-radius:12px}
+@media(max-width:760px){
+ .topbar{gap:10px;align-items:flex-start}
+ .topbar .top-actions{width:100%;justify-content:flex-start}
+ .topbar .top-actions>*{max-width:100%;white-space:normal}
+}
