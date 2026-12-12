@@ -589,8 +589,8 @@ function scheduleCloudSave({retry=false}={}){
      else if(e.conflict||e.status===409||e.status===428||e.status===422){
        SIASH_CLOUD.conflict=true;
        localStorage.setItem(STORE,JSON.stringify(S));
-       updateCloudBadge(e.status===422?"INTEGRIDADE PIPA / LEITOS / PICC · revisão necessária":"CONFLITO · dados locais preservados",true);
-       cloudContextNotice(e.status===422?"O servidor recusou uma alteração do PIPA por inconsistência de integridade, ou outra alteração clínica protegida. Rascunho preservado; revise a sincronização.":"Conflito de revisão. Rascunho preservado; revise a sincronização.");
+       reportCloudFailure(e);
+       cloudContextNotice(e.status===422&&/\bPIPA\b|^PIPA_/i.test(e.message)?"O servidor recusou uma alteração do PIPA por inconsistência de integridade. Rascunho preservado.":"Rascunho preservado. Revise a sincronização.");
      }else{
        // A resposta pode ter sido perdida depois do commit: conferir a revisão antes de reenviar.
        try{
@@ -627,7 +627,8 @@ function scheduleCloudSave({retry=false}={}){
            // Bloquear qualquer reenvio automático, inclusive edições feitas durante a requisição.
            SIASH_CLOUD.conflict=true;
            await preserveCloudDraft("confirmation-unknown");
-           updateCloudBadge("SALVAMENTO INCERTO · conciliação necessária",true);
+           SIASH_CLOUD.reviewLabel=checkError.status?cloudFailureLabel(checkError):"Falha de conexão";
+           updateCloudBadge("SALVAMENTO INCERTO · "+SIASH_CLOUD.reviewLabel,true);
            cloudContextNotice("Gravação não confirmada. Rascunho preservado; reenvio automático foi bloqueado. Revise a sincronização.");
          }
        }
@@ -815,8 +816,8 @@ async function showCloudConflictPanel(){
       SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=confirmed.updated_at||new Date().toISOString();
       normalize();renderAll();panel.hidden=true;updateCloudBadge("Conciliação confirmada");
      }catch(e){
-      if(msg)msg.textContent="Conciliação não confirmada: "+e.message+". Rascunho preservado; consulte novamente o servidor.";
-      updateCloudBadge("Conciliação não confirmada",true);
+      if(msg)msg.textContent="Conciliação não confirmada · "+cloudFailureLabel(e)+" · "+e.message+". Rascunho preservado. Consulte novamente o servidor.";
+      reportCloudFailure(e);
      }finally{saving=false;}
     };
     return;
@@ -884,8 +885,8 @@ async function showCloudConflictPanel(){
     }catch(e){
      if(!sameView())return;
      SIASH_CLOUD.conflict=true;
-     if(msg)msg.textContent="Conciliação não confirmada: "+e.message+". Rascunho preservado; consulte novamente o servidor.";
-     updateCloudBadge("Conciliação não confirmada",true);
+     if(msg)msg.textContent="Conciliação não confirmada · "+cloudFailureLabel(e)+" · "+e.message+". Rascunho preservado. Consulte novamente o servidor.";
+     reportCloudFailure(e);
     }
    };
   }catch(e){
@@ -911,8 +912,27 @@ function discardCloudPendingDraft(){
  cloudConflictView++;
  cloudContextNotice("Revisão encerrada. Rascunho preservado para conciliação.");
 }
+function cloudFailureLabel(e){
+ const pipa=/\bPIPA\b|^PIPA_/i.test(e.message);
+ if(pipa)return e.status===422?"INTEGRIDADE PIPA · HTTP 422":e.status===409?"CONFLITO HTTP 409 · Revisão PIPA":e.status===428?"HTTP 428 · Consulte a revisão PIPA":"Revisão PIPA necessária";
+ if(e.status===422){
+  if(e.message==="SHIFT_EVENTS_AUDIT_REQUIRED")return "HTTP 422 · Evento do plantão sem auditoria. Exporte o JSON e confira o histórico com a supervisão antes de registrar novamente.";
+  return "HTTP 422 · Integridade dos dados"+(/^[A-Z][A-Z_]+$/.test(e.message)?" · "+e.message:"");
+ }
+ if(e.status===428)return "HTTP 428 · Consulte a revisão atual antes de enviar";
+ if(e.status===409)return "CONFLITO HTTP 409 · Revisão divergente";
+ if(e.status)return "HTTP "+e.status+" · Gravação não confirmada";
+ return e.name==="TypeError"||e.name==="AbortError"?"Falha de conexão · confirmação pendente":"Revisão necessária";
+}
+function cloudReviewStatus(){
+ return SIASH_CLOUD.reviewLabel||"Revisão necessária";
+}
+function reportCloudFailure(e){
+ SIASH_CLOUD.reviewLabel=cloudFailureLabel(e);
+ updateCloudBadge(SIASH_CLOUD.reviewLabel,true);
+}
 function cloudContextNotice(message){
- const el=document.getElementById("cloud-status");if(el)el.textContent+=" · "+message;
+ const el=document.getElementById("cloud-status");if(el&&!el.textContent.includes(" · "+message))el.textContent+=" · "+message;
 }
 function updateCloudReview(){
  const button=document.getElementById("cloud-review"),message=document.getElementById("cloud-review-message");
@@ -933,8 +953,9 @@ function updateCloudReview(){
 }
 window.addEventListener("storage",event=>{if(event.key===SIASH_PENDING_KEY||event.key===null||event.key?.startsWith(SIASH_DRAFT_PREFIX))updateCloudReview();});
 function updateCloudBadge(text,bad=false){
+ if(!bad||!SIASH_CLOUD.conflict)SIASH_CLOUD.reviewLabel=null;
  updateCloudReview();
- const el=document.getElementById("cloud-status");if(!el)return;el.textContent="Cloud: "+text;el.classList.toggle("cloud-bad",!!bad);if(document.getElementById("bed-sync-status"))renderBedReconciliation();const piccSync=document.getElementById("picc-sync-status");if(piccSync)piccSync.textContent=SIASH_CLOUD.conflict?"Conflito HTTP 409 / 422 · rascunho local preservado":SIASH_CLOUD.syncing?"Sincronizando":cloudPending()?"Rascunho local · aguardando PostgreSQL":SIASH_CLOUD.lastSync?"Salvo no PostgreSQL":"Rascunho local";
+ const el=document.getElementById("cloud-status");if(!el)return;el.textContent="Cloud: "+text;el.classList.toggle("cloud-bad",!!bad);if(document.getElementById("bed-sync-status"))renderBedReconciliation();const piccSync=document.getElementById("picc-sync-status");if(piccSync)piccSync.textContent=SIASH_CLOUD.conflict?cloudReviewStatus():SIASH_CLOUD.syncing?"Sincronizando":cloudPending()?"Rascunho local · aguardando PostgreSQL":SIASH_CLOUD.lastSync?"Salvo no PostgreSQL":"Rascunho local";
 }
 async function uploadDocCloud(key,file){
  if(!SIASH_CLOUD.enabled||!SIASH_CLOUD.token||!file)return;
@@ -1368,7 +1389,7 @@ window.deleteThermalEvent=id=>{if(confirm("Excluir este evento térmico?")){S.th
 window.deleteDaily=date=>{alert("Exclusão de lançamento clínico bloqueada. Preserve o registro e solicite correção auditável à coordenação.");return false;}
 function bedSyncStatus(){
  if(!SIASH_CLOUD.enabled||!SIASH_CLOUD.token)return "Rascunho local";
- if(SIASH_CLOUD.conflict)return "Conflito HTTP 409 / revisão clínica";
+ if(SIASH_CLOUD.conflict)return cloudReviewStatus();
  if(SIASH_CLOUD.syncing)return "Sincronizando";
  if(cloudPending())return "Rascunho local · aguardando sincronização";
  return "Salvo no PostgreSQL";
@@ -1414,7 +1435,7 @@ function renderPicc(){
  $("picc-history-table").innerHTML=removed.map(({x,i})=>`<tr><td>Leito ${pad(x.bed)}</td><td>${dateBR(piccInsertDate(x))}</td><td>${dateBR(x.removalDate)}</td><td>${piccDays(x)}</td><td>${safe(x.removalReason||"—")}</td><td>${safe(x.vein)} / ${safe(x.side)}</td><td><button class="ghost" onclick="editPicc(${i})">Retificar</button></td></tr>`).join("")||'<tr><td colspan="7">Nenhum PICC retirado registrado.</td></tr>';
  const events=$("picc-event-table");
  if(events)events.innerHTML=(S.piccEvents||[]).map(e=>`<tr><td>${safe(e.type)}</td><td>${safe(e.deviceRef||"Legado / pendente")}</td><td>${safe(e.recordedAtSaoPaulo||"Rascunho local")}</td><td>${safe(e.recordedBy||"Pendente")}</td><td>${safe(e.justification||e.correctionText||e.removalReason||e.insertDate||"—")}</td></tr>`).join("")||'<tr><td colspan="5">Nenhum evento PICC auditado nesta versão.</td></tr>';
- const sync=$("picc-sync-status");if(sync)sync.textContent=SIASH_CLOUD.conflict?"Conflito HTTP 409 · rascunho local preservado":SIASH_CLOUD.syncing?"Sincronizando":cloudPending()?"Rascunho local · aguardando PostgreSQL":SIASH_CLOUD.lastSync?"Salvo no PostgreSQL":"Rascunho local";
+ const sync=$("picc-sync-status");if(sync)sync.textContent=SIASH_CLOUD.conflict?cloudReviewStatus():SIASH_CLOUD.syncing?"Sincronizando":cloudPending()?"Rascunho local · aguardando PostgreSQL":SIASH_CLOUD.lastSync?"Salvo no PostgreSQL":"Rascunho local";
  const warnings=[];for(const x of active.map(v=>v.x)){const bed=S.beds.find(b=>String(b.n)===String(x.bed));if(!bed||bed.status!=="Ocupado")warnings.push(`PICC ativo associado ao leito ${pad(x.bed)} sem ocupação atual correspondente; confira remanejamento e identificação do RN.`);if(!piccInsertDate(x))warnings.push(`PICC legado do leito ${pad(x.bed)} sem data de inserção válida: conferência humana necessária.`);}
  const warn=$("picc-reconciliation");if(warn)warn.textContent=warnings.length?"Alertas informativos (sem baixa automática): "+warnings.join(" | "):"Nenhuma divergência identificada entre PICCs ativos e ocupação atual. Conferência clínica permanece necessária.";
 }

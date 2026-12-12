@@ -88,18 +88,49 @@ test("Perfil offline do leito 05 e confirmação de auditoria",{skip:process.env
   await page.evaluate(()=>{
    $("profile-bed").value="5";$("profile-new").value="Intensivo";
    $("profile-form").requestSubmit();
-   clearTimeout(cloudSaveTimer);
+  });
+  await page.waitForFunction(()=>SIASH_CLOUD.conflict&&!SIASH_CLOUD.syncing);
+  await page.evaluate(()=>{
+   if(!cloudPending())throw Error("Rascunho ausente após falha de rede");
   });
   const draft=await page.evaluate(()=>cloudPending());
   assert.equal(draft.state.beds[4].profile,"Intensivo");
   await page.clock.setFixedTime(new Date("2026-12-12T19:01:00-03:00"));
-  await page.context().setOffline(false);
   const legacy=clone(draft.state);legacy.shiftEvents=[];
   const rejected=await fetch(url+"/api/state",{method:"PUT",headers,body:JSON.stringify({base_revision:1,payload:{state:legacy,security:{}}})});
   assert.equal(rejected.status,422);
   assert.equal((await rejected.json()).error,"SHIFT_EVENTS_AUDIT_REQUIRED");
   assert.deepEqual(await page.evaluate(()=>cloudPending()),draft);
   assert.equal(draft.state.shiftEvents.length,1);
+  // A second browser with a pre-fix draft must not invent missing audit records.
+  const other=await browser.newPage({viewport:{width:360,height:800}});
+  await other.goto(url);
+  const outcome=await other.evaluate(async({legacy,state,username,token})=>{
+   SESSION={authenticated:true,user:username,role:"operational"};
+   Object.assign(SIASH_CLOUD,{token,revision:1,conflict:true});
+   $("app-view").classList.remove("hidden");
+   S=legacy;cloudSetBase(state);preserveCloudDraft("conflict");
+   const before=cloudPending();
+   await showCloudConflictPanel();
+   await $("cloud-conflict-confirm").onclick();
+   const status=bedSyncStatus();
+   discardCloudPendingDraft();
+   await showCloudConflictPanel();
+   discardCloudPendingDraft();
+   const header=document.querySelector(".topbar");
+   return {status,notice:$("cloud-status").textContent,kept:cloudStatesEqual(before,cloudPending()),
+    fits:header.clientWidth>0&&header.scrollWidth<=header.clientWidth,
+    labels:[409,428,422].map(status=>cloudFailureLabel({status,message:"test"}))};
+  },{legacy,state,username,token});
+  assert.match(outcome.status,/422.*plantão/);
+  assert.doesNotMatch(outcome.notice,/409|PIPA/);
+  assert.equal(outcome.notice.split("Revisão encerrada").length,2);
+  assert.ok(outcome.kept&&outcome.fits);
+  assert.match(outcome.labels[0],/409/);
+  assert.match(outcome.labels[1],/428/);
+  assert.match(outcome.labels[2],/422/);
+  await other.close();
+  await page.context().setOffline(false);
   await page.evaluate(async()=>{
    renderClock();await showCloudConflictPanel();
    const btn=$("cloud-conflict-confirm");
