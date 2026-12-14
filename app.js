@@ -754,7 +754,7 @@ async function showCloudConflictPanel(){
    const shiftFields=["events","shiftEvents","checklist","checklistHistory","care","careHistory","shiftHistory","shiftId","shiftClosed","shiftStarted"];
    const localShiftChanges=shiftFields.some(key=>!cloudStatesEqual(local[key],base?.[key])&&!cloudStatesEqual(local[key],remoteState[key]));
    const shiftBoundary=!base||base.shiftId!==remoteState.shiftId||base.shiftStarted!==remoteState.shiftStarted||!!base.shiftClosed!==!!remoteState.shiftClosed||!!remoteState.shiftClosed;
-   if(localShiftChanges&&shiftBoundary){
+   if(base&&cloudBaseUser===SESSION.user&&localShiftChanges&&shiftBoundary){
     if(msg)msg.textContent="Conciliação de plantão bloqueada: identidade ou encerramento do plantão original não comprovados. Rascunho integral preservado; exporte uma cópia e encaminhe à coordenação. Nenhum registro será atribuído ao plantão seguinte.";
     return;
    }
