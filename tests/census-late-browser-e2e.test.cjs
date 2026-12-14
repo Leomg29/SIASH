@@ -340,6 +340,47 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
     const recovered=(await db.query(stateQuery)).rows[0].payload.state.daily;
     assert.equal(recovered.find(row=>row.date===ownDate).internados,2);
     assert.equal(recovered.find(row=>row.date===secondDate).internados,3);
+    // Actual backend handoff while the original author is offline.
+    const crypto=require("node:crypto"),shiftA=crypto.randomUUID(),shiftB=crypto.randomUUID();
+    const read=async()=> (await db.query(stateQuery)).rows[0];
+    const put=async(row,state,actor)=>fetch(url+"/api/state",{method:"PUT",headers:authorize(await authenticate(actor)),body:JSON.stringify({payload:{...row.payload,state},base_revision:Number(row.revision)})});
+    let row=await read();
+    const initial={...row.payload.state,shiftId:shiftA,shiftClosed:false};
+    assert.equal((await put(row,initial,users[0])).status,200);
+    await tab.reload({waitUntil:"domcontentloaded"});
+    await login(users[0]);
+    await tab.waitForFunction(id=>S.shiftId===id,shiftA);
+    await context.setOffline(true);
+    await tab.waitForFunction(()=>!navigator.onLine);
+    const original=await tab.evaluate(()=>{
+     const event={type:"Registro assistencial sintético offline",text:"Continuidade de plantão"};
+     S.events.push(event);shiftAudit("event",event);
+     SIASH_CLOUD.editGeneration++;
+     if(!preserveCloudDraft("offline"))throw Error("Rascunho não preservado");
+     SIASH_CLOUD.conflict=true;
+     return cloudPending().state;
+    });
+    row=await read();
+    const s=row.payload.state;
+    const closed={...s,shiftClosed:true,shiftHistory:[...(s.shiftHistory||[]),{shiftId:shiftA,startedAt:s.shiftStarted,closedAt:"Aguardando servidor",events:s.events||[],checklist:s.checklist||[],care:s.care||{}}]};
+    assert.equal((await put(row,closed,users[1])).status,200);
+    row=await read();
+    const opened={...row.payload.state,shiftId:shiftB,shiftClosed:false,shiftStarted:new Date().toISOString(),events:[]};
+    assert.equal((await put(row,opened,users[1])).status,200);
+    const afterHandoff=await read();
+    await context.close();context=null;
+    await launch();
+    await login(users[1]);
+    assert.equal(await tab.evaluate(()=>cloudPending()),null);
+    assert.equal(await tab.evaluate(()=>S.shiftId),shiftB);
+    await logout();
+    await login(users[0]);
+    await tab.locator("#cloud-review").click();
+    await tab.waitForFunction(()=>document.getElementById("cloud-conflict-message").textContent.includes("Conciliação de plantão bloqueada"));
+    assert.equal(await tab.locator("#cloud-conflict-confirm").isEnabled(),false);
+    assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
+    assert.deepEqual(await read(),afterHandoff);
+
    }finally{
     await context?.close();
     await fs.rm(profile,{recursive:true,force:true});
