@@ -15,8 +15,8 @@ function validateShiftMutation(previous,next){
   for(let i=before.length;i<after.length;i++){
    const x=after[i];if(!x||typeof x!=="object"||Array.isArray(x))return bad("SHIFT_EVENT_INVALID",key+"."+i);
    if(x.recordedBy||x.recordedAt||x.id||x.closedAt&&key!=="shiftHistory")return bad("SHIFT_PROVENANCE_CLIENT_FORBIDDEN",key+"."+i);
-   if(key!=="shiftHistory"&&x.shiftId!==cur.shiftId&&!(x.shiftId==="legado"&&!cur.shiftId))return bad("SHIFT_EVENT_SHIFT_MISMATCH",key+"."+i);
-   if(key!=="shiftHistory"&&cur.shiftId&&!uuid(cur.shiftId))return bad("SHIFT_ID_UUID_REQUIRED",key+"."+i);
+   if(!uuid(cur.shiftId)||!uuid(x.shiftId))return bad("SHIFT_ID_UUID_REQUIRED",key+"."+i);
+   if(x.shiftId!==cur.shiftId)return bad("SHIFT_EVENT_SHIFT_MISMATCH",key+"."+i);
    if(key==="careHistory"&&(!/^(?:[1-9]|10)$/.test(String(x.bed))||!x.episodeRn))return bad("CARE_BED_EPISODE_REQUIRED",key+"."+i);
   }
  }
