@@ -50,7 +50,7 @@ function validateClinicalBundle(old, next, revision, moves, profiles){
   }
   if(total!==1||added.length!==1||audited.length!==1||delta<1||
      !same(current.slice(delta),prior)||old.shiftClosed||next.shiftClosed||
-     old.shiftId!==next.shiftId)return failure;
+     (old.shiftId&&old.shiftId!==next.shiftId))return failure;
   const move=moves.length===1, h=move?moves[0]:profiles[0];
   const {when,baseRevision,rn,note}=h;
   if(!Number.isSafeInteger(baseRevision)||baseRevision!==revision||
@@ -63,7 +63,7 @@ function validateClinicalBundle(old, next, revision, moves, profiles){
   const event={when,baseRevision,bed:String(target),type:move?moveType:profileType,
     text:move?`RN remanejado fisicamente do leito ${origin} para o leito ${target}, mantendo perfil ${h.profile}.`:
       `Perfil alterado de ${h.from} para ${h.to}, sem mudança física de leito.`};
-  if(!same(added[0],event)||!same(audited[0],{...event,shiftId:old.shiftId||"legado"}))return failure;
+  if(!same(added[0],event)||!same(audited[0],{...event,shiftId:next.shiftId||"legado"}))return failure;
   // Only fields owned by this operation may change. Unknown episode metadata
   // cannot safely travel between beds without an explicit identity contract.
   const expected=structuredClone(old.beds);
