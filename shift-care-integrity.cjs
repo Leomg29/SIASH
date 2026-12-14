@@ -17,6 +17,7 @@ function validateShiftMutation(previous,next){
    if(x.recordedBy||x.recordedAt||x.id||x.closedAt&&key!=="shiftHistory")return bad("SHIFT_PROVENANCE_CLIENT_FORBIDDEN",key+"."+i);
    if(!uuid(cur.shiftId)||!uuid(x.shiftId))return bad("SHIFT_ID_UUID_REQUIRED",key+"."+i);
    if(x.shiftId!==cur.shiftId)return bad("SHIFT_EVENT_SHIFT_MISMATCH",key+"."+i);
+   if(key!=="shiftHistory"&&(cur.shiftClosed||(old.shiftClosed&&cur.shiftId===old.shiftId)||arr(old.shiftHistory).some(h=>h.shiftId===x.shiftId)))return bad("SHIFT_CLOSED_IMMUTABLE",key+"."+i);
    if(key==="careHistory"&&(!/^(?:[1-9]|10)$/.test(String(x.bed))||!x.episodeRn))return bad("CARE_BED_EPISODE_REQUIRED",key+"."+i);
   }
  }
