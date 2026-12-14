@@ -116,6 +116,27 @@ test("PR99 PostgreSQL: immutable shift/checklist/SAE, 409, 422, official stamps 
    assert.deepEqual(history,sealed.central.payload.state.shiftHistory);
    assert.deepEqual(history[0].events,[legacyEvent]);
   });
+  await t.test("Rollback real após INSERT do histórico e falha no UPDATE central",async()=>{
+   const target=new URL(process.env.DATABASE_URL);
+   assert.ok(["localhost","127.0.0.1"].includes(target.hostname));
+   assert.equal(target.pathname,"/siash_ci");
+   const candidate=clone(baseline.central.payload),s=candidate.state;
+   s.events.push({text:"Falha sintética"});
+   s.shiftEvents.push({shiftId:s.shiftId,text:"Falha sintética"});
+   // The constraint applies only in this isolated database and only to revision 7.
+   await db.query("ALTER TABLE siash_state ADD CONSTRAINT ci_shift_rollback CHECK (revision <> 7)");
+   try{
+    assert.deepEqual(await put(candidate,6),{status:503,data:{error:"Persistência não confirmada. Confira a revisão antes de reenviar."}});
+    assert.deepEqual(await readFull(),baseline);
+   }finally{
+    await db.query("ALTER TABLE siash_state DROP CONSTRAINT ci_shift_rollback");
+   }
+   assert.equal((await put(candidate,6)).status,200);
+   const saved=await readFull();
+   assert.equal(saved.central.revision,7);
+   assert.equal(saved.history.length,baseline.history.length+1);
+   assert.deepEqual(saved.central.payload.state.events,s.events);
+  });
   await request("/api/pending","GET");await request("/api/pending","GET");
   const legacy=await db.query("SELECT COUNT(*)::int AS n FROM siash_pending_tasks WHERE legacy_key='siash-state-pending-0'");
   assert.equal(legacy.rows[0].n,1);

@@ -205,6 +205,8 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
   assert.equal(admissions.filter(event=>new Date(event.recordedAt)<midnight).length,7);
   const internalTransfer={id:"synthetic-internal-transfer",type:"Transferência interna",origin:1,target:10,
    rn:admissions[0].rn,recordedAt:new Date(midnight.getTime()+7200000).toISOString()};
+  initial.picc=[{when:"28/02/2024 10:00",status:"Ativo",bed:"1",vein:"Basílica"}];
+  initial.pipa=[{month:"2024-02",city:"Ibiaí",qty:2,note:"Sintético",updated:"2024"}];
   initial.movements=[...admissions,internalTransfer];
   initial.beds=initial.beds.map((bed,i)=>{
    const occupant=i===9?admissions[0]:i>0?admissions[i]:null;
@@ -414,6 +416,40 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
      assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
     }
 
+    // Lose a real committed response on shift D, then retry with the same base.
+    // The offline draft from A remains in the original author's browser.
+    const fourth=await browser.newPage();
+    try{
+     await fourth.goto(url,{waitUntil:"domcontentloaded"});
+     const headers=authorize(await authenticate(users[3]));
+     const state=structuredClone(current.payload.state);
+     const entry={text:"Confirmação sintética D"};
+     state.events.push(entry);
+     state.shiftEvents=[...(state.shiftEvents||[]),{...entry,shiftId:ids[3]}];
+     const body=JSON.stringify({payload:{...current.payload,state},base_revision:Number(current.revision)});
+     let committed;
+     await fourth.route("**/api/state?lost=1",async route=>{
+      const response=await route.fetch();
+      committed=response.status();
+      await route.abort("connectionreset");
+     });
+     const lost=await fourth.evaluate(async({headers,body})=>{
+      try{await fetch("/api/state?lost=1",{method:"PUT",headers,body});return false}
+      catch(error){return error.name==="TypeError"}
+     },{headers,body});
+     assert.equal(lost,true);
+     assert.equal(committed,200);
+     const confirmed=await read();
+     assert.equal(Number(confirmed.revision),Number(current.revision)+1);
+     assert.deepEqual(confirmed.payload.state.events,[entry]);
+     assert.equal(confirmed.payload.state.shiftEvents.at(-1).recordedBy,users[3]);
+     assert.equal((await put(current,state,users[3])).status,409);
+     assert.deepEqual(await read(),confirmed);
+     assert.deepEqual(confirmed.payload.state.shiftHistory,current.payload.state.shiftHistory);
+     for(const key of ["picc","pipa","daily","movements","beds"])
+      assert.deepEqual(confirmed.payload.state[key],initial[key]);
+     assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
+    }finally{await fourth.close()}
    }finally{
     await context?.close();
     await fs.rm(profile,{recursive:true,force:true});
