@@ -83,6 +83,16 @@ test("PR96 isolated PostgreSQL: append-only histories, atomic rollback and stale
   const denied=await put(tampered,3);
   assert.equal(denied.status,422);
   assert.equal(denied.body.error,"SHIFT_CLOSURE_REQUIRED");
+  const wrongShift=clone(remote.payload);
+  wrongShift.state.shiftEvents.push({type:"Registro tardio de CI",shiftId:require("node:crypto").randomUUID()});
+  const wrong=await put(wrongShift,3);
+  assert.equal(wrong.status,422);
+  assert.equal(wrong.body.error,"SHIFT_EVENT_SHIFT_MISMATCH");
+  const legacy=clone(remote.payload);
+  legacy.state.shiftEvents.push({type:"Registro tardio de CI",shiftId:"legado"});
+  const legacyDenied=await put(legacy,3);
+  assert.equal(legacyDenied.status,422);
+  assert.equal(legacyDenied.body.error,"SHIFT_ID_UUID_REQUIRED");
   assert.deepEqual((await db.query("SELECT revision,payload FROM siash_state WHERE id=1")).rows,[remote]);
   assert.equal(await count(),n+1);
  }finally{child.kill("SIGTERM");await db.end()}
