@@ -751,6 +751,13 @@ async function showCloudConflictPanel(){
    // A displayed identifier is not proof of admission continuity. A changed
    // revision invalidates local bed intent even if the labels match again.
    const base=pending?.baseState||cloudBaseSnapshot;
+   const shiftFields=["events","shiftEvents","checklist","checklistHistory","care","careHistory","shiftHistory","shiftId","shiftClosed","shiftStarted"];
+   const localShiftChanges=shiftFields.some(key=>!cloudStatesEqual(local[key],base?.[key])&&!cloudStatesEqual(local[key],remoteState[key]));
+   const shiftBoundary=!base||base.shiftId!==remoteState.shiftId||base.shiftStarted!==remoteState.shiftStarted||!!base.shiftClosed!==!!remoteState.shiftClosed||!!remoteState.shiftClosed;
+   if(localShiftChanges&&shiftBoundary){
+    if(msg)msg.textContent="Conciliação de plantão bloqueada: identidade ou encerramento do plantão original não comprovados. Rascunho integral preservado; exporte uma cópia e encaminhe à coordenação. Nenhum registro será atribuído ao plantão seguinte.";
+    return;
+   }
    const changed=["profileHistory","bedMoves"].filter(key=>
      !cloudStatesEqual(local[key]||[],base?.[key]||[])&&!cloudStatesEqual(local[key]||[],remoteState[key]||[]));
    const advanced=document.getElementById("cloud-technical");
