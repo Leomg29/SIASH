@@ -223,3 +223,35 @@ test("Chromium real com duas páginas mantém rascunho mais recente",{timeout:60
   if(server?.listening)await new Promise(resolve=>server.close(resolve));
  }
 });
+
+test("Chromium: reconexão após encerramento e troca de plantão preserva rascunho original",{timeout:60000},async()=>{
+ const {chromium}=require("playwright"),http=require("node:http");
+ const a="11111111-1111-4111-8111-111111111111",b="22222222-2222-4222-8222-222222222222";
+ const base={shiftId:a,shiftStarted:"2026-12-14T10:00:00.000Z",shiftClosed:false,events:[],shiftEvents:[]};
+ const local={...base,events:[{type:"Registro sintético offline"}],shiftEvents:[{type:"Registro sintético offline",shiftId:a}]};
+ const central={...base,shiftId:b,shiftStarted:"2026-12-14T22:00:00.000Z",shiftHistory:[{shiftId:a,events:[],checklist:[],care:{}}]};
+ const calls=[];let browser,context;
+ const server=http.createServer((req,res)=>{
+  if(req.url==="/api/state"){calls.push(req.method);res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify(remote(central,3).body));return;}
+  res.writeHead(200,{"Content-Type":"text/html"});res.end("<html><body></body></html>");
+ });
+ try{
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  browser=await chromium.launch();context=await browser.newContext();const page=await context.newPage();
+  await page.goto("http://127.0.0.1:"+server.address().port);
+  await page.addScriptTag({content:cloudSource});
+  await page.evaluate(({base,local})=>{S=local;SESSION={authenticated:true,user:"enfermeiro-teste",role:"operational"};SIASH_CLOUD.token="synthetic";SIASH_CLOUD.revision=1;normalize=()=>{};loadSharedPending=()=>{};securityState=()=>({});cloudSetBase(base);},{base,local});
+  await context.setOffline(true);await page.waitForFunction(()=>!navigator.onLine);
+  assert.equal(await page.evaluate(()=>preserveCloudDraft("offline")),true);
+  await page.evaluate(()=>{SIASH_CLOUD.conflict=true});
+  await context.setOffline(false);await page.waitForFunction(()=>navigator.onLine);
+  await page.waitForFunction(()=>SIASH_CLOUD.conflict&&!SIASH_CLOUD.syncing);
+  await page.evaluate(()=>recoverCloudPending());
+  assert.ok(calls.includes("GET"));assert.equal(calls.includes("PUT"),false);
+  assert.deepEqual(await page.evaluate(()=>cloudPending().state),local);
+  await page.evaluate(()=>{SESSION={authenticated:true,user:"outro",role:"operational"}});
+  assert.equal(await page.evaluate(()=>cloudPending()),null);
+  await page.evaluate(()=>{SESSION={authenticated:true,user:"enfermeiro-teste",role:"operational"}});
+  assert.deepEqual(await page.evaluate(()=>cloudPending().state),local);
+ }finally{await context?.close();await browser?.close();if(server.listening)await new Promise(resolve=>server.close(resolve));}
+});
