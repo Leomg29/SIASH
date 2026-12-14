@@ -52,7 +52,8 @@ test("PR96 isolated PostgreSQL: append-only histories, atomic rollback and stale
   s.beds[0].profile="Intermediário";
   s.profileHistory.push({when,baseRevision,bed:1,rn:"RN-CI-96",from:"Intensivo",to:"Intermediário",note:""});
   s.events=[{when,baseRevision,bed:"1",type:"Alteração de perfil assistencial",text:"Perfil alterado de Intensivo para Intermediário, sem mudança física de leito."}];
-  s.shiftEvents=[{...s.events[0],shiftId:"legado"}];
+  s.shiftId=require("node:crypto").randomUUID();
+  s.shiftEvents=[{...s.events[0],shiftId:s.shiftId}];
   const broken=clone(next);
   broken.state.profileHistory.at(-1).note="\u0000";
   const count=async()=>Number((await db.query("SELECT count(*) AS n FROM siash_state_history")).rows[0].n);
