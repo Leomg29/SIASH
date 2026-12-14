@@ -1,4 +1,8 @@
 -- Additive. Roll back by reverting the application, retaining the audit tables.
+CREATE TABLE IF NOT EXISTS siash_shift_revocations (
+ session_id uuid PRIMARY KEY,
+ expires_at timestamptz NOT NULL
+);
 CREATE TABLE IF NOT EXISTS siash_shift_requests (
  protocol uuid PRIMARY KEY,
  record_id uuid NOT NULL UNIQUE,
@@ -32,7 +36,7 @@ CREATE TABLE IF NOT EXISTS siash_shift_decisions (
 CREATE OR REPLACE FUNCTION siash_shift_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'Immutable shift recovery audit'; END $$;
 DO $$ DECLARE t text; BEGIN
- FOREACH t IN ARRAY ARRAY['siash_shift_requests','siash_shift_decisions'] LOOP
+ FOREACH t IN ARRAY ARRAY['siash_shift_requests','siash_shift_decisions','siash_shift_revocations'] LOOP
   IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=t::regclass AND tgname='shift_no_change') THEN
    EXECUTE format('CREATE TRIGGER shift_no_change BEFORE UPDATE OR DELETE OR TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION siash_shift_immutable()',t);
   END IF;

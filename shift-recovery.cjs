@@ -37,13 +37,14 @@ module.exports=function recovery(secret){
   if(!uuid(state?.shiftId)||state.shiftClosed)return null;
   const episodes={};
   for(const bed of Array.isArray(state.beds)?state.beds:[]){
+   if(!Number.isInteger(bed?.n)||bed.n<1||bed.n>10)continue;
    if(bed?.status!=="Ocupado"||!bed.rn)continue;
    const movements=Array.isArray(state.movements)?state.movements:[];
    const admission=movements.filter(m=>m?.rn===bed.rn||String(m?.bed)===String(bed.n)).at(-1);
    if(admission?.type==="Admissão"&&admission.rn===bed.rn&&String(admission.bed)===String(bed.n)&&uuid(admission.id)&&admission.recordedAt&&admission.recordedBy)
     episodes[bed.n]={id:admission.id,rn:bed.rn};
   }
-  const origin={user,shiftId:state.shiftId,revision:Number(revision),episodes};
+  const origin={user,shiftId:state.shiftId,revision:Number(revision),startedAt:state.shiftStarted||null,episodes};
   return {origin,signature:mac("origin",origin)};
  }
  async function verify(db,r,proof){
@@ -55,16 +56,40 @@ module.exports=function recovery(secret){
   const h=matches[0];
   check(matches.length===1&&uuid(h.id)&&h.recordedBy&&h.closedAt===h.recordedAt&&Date.parse(h.closedAt)&&origin.revision<Number(row.revision)&&
    (state.shiftId!==r.shiftId||state.shiftClosed===true),"CLOSED_SHIFT_REQUIRED");
+  check(!origin.startedAt||!Number.isFinite(Date.parse(origin.startedAt))||Date.parse(r.occurredAt)>=Date.parse(origin.startedAt),"OUTSIDE_SHIFT");
   check(Date.parse(r.occurredAt)<=Date.parse(h.closedAt)&&(!Number.isFinite(Date.parse(h.startedAt))||Date.parse(r.occurredAt)>=Date.parse(h.startedAt)),"OUTSIDE_SHIFT");
   if(r.kind==="checklist")check(h.checklist?.[r.index]?.text===r.text,"CHECKLIST_MISMATCH");
   if(r.bed){
    const e=origin.episodes[r.bed];
+   // Confirm the signed admission against the last active snapshot before closure.
+   const {rows:[snapshot]}=await db.query(`SELECT payload->'state' AS state FROM siash_state_history
+    WHERE payload->'state'->>'shiftId'=$1 AND coalesce(payload->'state'->>'shiftClosed','false')='false'
+    ORDER BY id DESC LIMIT 1`,[r.shiftId]);
+   const atClose=issue(r.author,snapshot?.state,origin.revision)?.origin.episodes[r.bed];
+   check(e&&same(e,atClose),"EPISODE_MISMATCH");
    check(e&&e.id===r.episodeId&&(!r.episodeRn||e.rn===r.episodeRn)&&
-    state.movements?.some(m=>m.id===e.id&&m.rn===e.rn&&m.type==="Admissão"),"EPISODE_MISMATCH");
+    state.movements?.some(m=>m?.id===e.id&&m.rn===e.rn&&m.type==="Admissão"&&Date.parse(m.recordedAt)<=Date.parse(r.occurredAt)),"EPISODE_MISMATCH");
   }
   for(const key of ["shiftEvents","checklistHistory","careHistory"])
    check(!state[key]?.some(x=>x?.recordId===r.recordId),"ALREADY_RECORDED",409);
   return h.id;
+ }
+ // Caller holds the central row FOR UPDATE. Submission takes FOR SHARE on that
+ // same row, so an ordinary save and a supplement cannot claim one record ID.
+ async function acceptsNewLogs(db,previous,next,user){
+  const keys=["shiftEvents","checklistHistory","careHistory"];
+  const ids=new Set();
+  for(const key of keys){
+   for(const entry of (next[key]||[]).slice(previous?.[key]?.length||0)){
+    if(!entry||!Object.hasOwn(entry,"recordId"))continue;
+    if(!uuid(entry.recordId)||entry.author!==user||ids.has(entry.recordId))return false;
+    ids.add(entry.recordId);
+   }
+  }
+  if(!ids.size)return true;
+  if(keys.some(k=>previous?.[k]?.some(e=>ids.has(e?.recordId))))return false;
+  const q=await db.query("SELECT 1 FROM siash_shift_requests WHERE record_id=ANY($1::uuid[]) LIMIT 1",[[...ids]]);
+  return !q.rowCount;
  }
  function mount(app,pool,auth){
   const path="/api/shift-recoveries";
@@ -77,7 +102,12 @@ module.exports=function recovery(secret){
     const u=req.user.u;
     const {rows:[account]}=await db.query("SELECT role,password_hash FROM siash_users WHERE username=$1 FOR SHARE",[u]);
     check(account&&req.user.cv===credential(account.password_hash)&&req.user.exp*1000>Date.now(),"SESSION_REVOKED",401);
+    check(uuid(req.user.jti),"SESSION_REVOKED",401);
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["shift-session-"+req.user.jti]);
+    const revoked=await db.query("SELECT 1 FROM siash_shift_revocations WHERE session_id=$1",[req.user.jti]);
+    check(!revoked.rowCount,"SESSION_REVOKED",401);
     const result=await work(db,u,account.role,req);
+    check(req.user.exp*1000>Date.now(),"SESSION_REVOKED",401);
     await db.query("COMMIT");
     res.status(result.http||200).json(result.data);
    }catch(e){
@@ -86,6 +116,10 @@ module.exports=function recovery(secret){
    }finally{db?.release()}
   };
   const read=async(db,id)=>(await db.query(select+" WHERE r.protocol=$1",[id])).rows[0];
+  app.post(path+"/logout",auth,tx(async(db,u,role,req)=>{
+   await db.query("INSERT INTO siash_shift_revocations(session_id,expires_at) VALUES($1,to_timestamp($2)) ON CONFLICT DO NOTHING",[req.user.jti,req.user.exp]);
+   return {data:{ok:true}};
+  }));
   app.get(path,auth,tx(async(db,u,role)=>({
    data:{canReview:canReview(role),items:(await db.query(select+" WHERE r.requester=$1 OR $2::boolean ORDER BY r.received_at DESC",[u,canReview(role)])).rows}
   })));
@@ -116,10 +150,14 @@ module.exports=function recovery(secret){
     check(row.reviewer===u&&row.status===b.status&&row.reason===b.reason.trim(),"ALREADY_DECIDED",409);
     return {data:row};
    }
+   const {rows:[central]}=await db.query("SELECT payload->'state' AS state FROM siash_state WHERE id=1 FOR SHARE");
+   const closures=central?.state?.shiftHistory?.filter(h=>h?.shiftId===row.shift_id)||[];
+   check(closures.length===1&&closures[0].id===row.closure_id&&
+    (central.state.shiftId!==row.shift_id||central.state.shiftClosed===true),"CLOSED_SHIFT_REQUIRED",409);
    await db.query(`INSERT INTO siash_shift_decisions(protocol,requester,reviewer,reviewer_role,status,reason,supplement_id)
      VALUES($1,$2,$3,$4,$5,$6,$7)`,[id,row.requester,u,role,b.status,b.reason.trim(),b.status==="approved"?randomUUID():null]);
    return {data:await read(db,id)};
   }));
  }
- return {credential,issue,mount};
+ return {credential,issue,mount,acceptsNewLogs};
 };

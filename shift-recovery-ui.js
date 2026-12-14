@@ -89,9 +89,37 @@ globalThis.lateShiftUI=(()=>{
    if(d.baseState[key]===undefined&&copy[key]?.length===0)delete copy[key];
   return eq(copy,d.baseState);
  }
+ function protectedExport(d,current){
+  document.getElementById("cloud-conflict-export").hidden=true;
+  const details=add(box,"details","");
+  add(details,"summary","Exportar cópia criptografada do rascunho");
+  add(details,"p","Guarde a senha separadamente. Sem ela a cópia não poderá ser lida. O arquivo inclui toda a versão local.");
+  function password(text){
+   const input=add(add(details,"label",text),"input","");
+   input.type="password";input.autocomplete="new-password";input.minLength=12;return input;
+  }
+  const first=password("Senha de pelo menos 12 caracteres"),second=password("Repita a senha");
+  action(details,"Salvar cópia criptografada",current,async()=>{
+   if(first.value.length<12||first.value!==second.value)throw Error("Verifique as senhas.");
+   const bytes=new TextEncoder();
+   const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+   const material=await crypto.subtle.importKey("raw",bytes.encode(first.value),"PBKDF2",false,["deriveKey"]);
+   first.value=second.value="";
+   const kdf={name:"PBKDF2",hash:"SHA-256",iterations:600000,salt};
+   const key=await crypto.subtle.deriveKey(kdf,material,{name:"AES-GCM",length:256},false,["encrypt"]);
+   const encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,bytes.encode(JSON.stringify(d)));
+   if(!current())return;
+   const envelope=JSON.stringify({version:1,kdf:{...kdf,salt:[...salt]},cipher:"AES-256-GCM",iv:[...iv],ciphertext:[...new Uint8Array(encrypted)]});
+   const link=document.createElement("a");link.download="siash-recuperacao.json";
+   link.href=URL.createObjectURL(new Blob([envelope],{type:"application/json"}));
+   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+   details.open=false;
+  });
+ }
  async function author(d,remote,valid){
   const id=++view,current=()=>id===view&&valid();
   box.replaceChildren();
+  protectedExport(d,current);
   add(box,"h3","Plantão de origem · "+d.state.shiftId);
   const proof=d.shiftProof,base=d.baseState;
   const records=[];
@@ -129,7 +157,15 @@ globalThis.lateShiftUI=(()=>{
    if(complete&&covered(d,records)){
     action(box,"Confirmar recuperação e arquivar rascunho",current,async()=>{
      if(!navigator.locks?.request)throw Error("Web Locks indisponível. Rascunho mantido.");
-     const session=SESSION;
+     const session=SESSION,generation=SIASH_CLOUD.editGeneration;
+     const latest=await cloudJson(root);
+     if(!current())return;
+     for(const {record:r} of records){
+      const receipt=items.find(x=>x.record_id===r.recordId&&x.requester===d.user);
+      if(!receipt||!latest.items.some(x=>eq(x,receipt)))throw Error("Confirmação divergente.");
+     }
+     const central=await cloudConflictRead();
+     if(!current()||!central?.payload?.state||!Number.isSafeInteger(central.revision))return;
      const ok=await cloudPendingLocked(()=>{
       if(!current()||session!==SESSION||!eq(d,cloudPending({strict:true})))return false;
       const key=cloudDraftKey(d),entry=readCloudDraft(key);
@@ -141,9 +177,17 @@ globalThis.lateShiftUI=(()=>{
       return localStorage.getItem(key)===null;
      });
      if(!ok)throw Error("Confira as versões locais.");
-     if(session===SESSION){
+     if(session===SESSION&&generation===SIASH_CLOUD.editGeneration){
+      const remaining=cloudPending({strict:true});
+      if(remaining?.user===SESSION.user){
+       S=structuredClone(remaining.state);cloudRestoreDraftBase(remaining);SIASH_CLOUD.conflict=true;
+      }else if(!remaining){
+       S=structuredClone(central.payload.state);SIASH_CLOUD.revision=central.revision;
+       cloudSetBase(S);SIASH_CLOUD.conflict=false;cloudConfirmationRequired=false;
+      }
+      normalize();localStorage.setItem(STORE,JSON.stringify(S));renderAll();
       box.replaceChildren();document.getElementById("cloud-conflict-panel").hidden=true;
-      updateCloudReview();cloudContextNotice("Complemento confirmado. Cópia original arquivada. Entre novamente para atualizar o plantão.");
+      updateCloudReview();cloudContextNotice("Complemento confirmado. Cópia original arquivada.");
      }
     });
    }else add(box,"p","Rascunho integral preservado. Use Consultar versão atual do servidor para acompanhar a decisão.");
@@ -152,6 +196,9 @@ globalThis.lateShiftUI=(()=>{
  document.getElementById("late-open").onclick=()=>{panel.showModal();void refresh()};
  document.getElementById("late-refresh").onclick=refresh;
  panel.onclose=()=>{review++;list.replaceChildren()};
- function reset(){view++;box.replaceChildren()}
- return {author,reset,logout(){reset();review++;panel.close();list.replaceChildren()}};
+ function reset(){view++;box.replaceChildren();document.getElementById("cloud-conflict-export").hidden=false}
+ return {author,reset,logout(){
+  if(SIASH_CLOUD.token)void cloudJson(root+"/logout",{method:"POST",keepalive:true}).catch(()=>cloudContextNotice("Saída local. Revogação remota não confirmada."));
+  reset();review++;panel.close();list.replaceChildren();document.getElementById("cloud-conflict-panel").hidden=true;
+ }};
 })();

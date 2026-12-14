@@ -210,7 +210,7 @@ async function databaseRole(username,client=pool){
  return q.rows[0]?.role||null;
 }
 function canDecideClinical(role){return CLINICAL_DECISION_ROLES.has(role)}
-function tokenFor(user){ return jwt.sign({u:user.username,r:user.role,cv:shiftRecovery.credential(user.password_hash)}, JWT_SECRET,{expiresIn:"12h"}); }
+function tokenFor(user){ return jwt.sign({u:user.username,r:user.role,jti:crypto.randomUUID(),cv:shiftRecovery.credential(user.password_hash)}, JWT_SECRET,{expiresIn:"12h"}); }
 async function auth(req,res,next){
   const h=req.headers.authorization||"";
   const token=h.startsWith("Bearer ")?h.slice(7):"";
@@ -487,6 +487,9 @@ app.put("/api/state",auth,async(req,res)=>{
     const shiftVerdict=validateShiftMutation(cur.rows[0].payload,payload);
     if(!shiftVerdict.ok){await client.query("ROLLBACK");return res.status(422).json({error:shiftVerdict.code,path:shiftVerdict.path});}
 
+    if(!await shiftRecovery.acceptsNewLogs(client,cur.rows[0].payload?.state,payload.state||{},req.user.u)){
+      await client.query("ROLLBACK");return res.status(422).json({error:"SHIFT_RECORD_IDENTITY_CONFLICT"});
+    }
     // PR #96: validate bed-state changes and immutable movement histories before any writes.
     const {validateBedMovementMutation}=require("./bed-movement-integrity.cjs");
     const bedAudit=validateBedMovementMutation(cur.rows[0].payload,payload,current);

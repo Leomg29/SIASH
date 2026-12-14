@@ -180,7 +180,7 @@ test("9.4.19 · dupla custódia em PostgreSQL isolado",{skip:process.env.SIASH_I
   assert.equal(result.status,http,JSON.stringify(result.data));if(error)assert.equal(result.data.error,error);
   return result.data;
  };
- const digest=r=>createHash("sha256").update(JSON.stringify(r,Object.keys(r).sort())).digest("hex");
+ const digest=r=>createHash("sha256").update(JSON.stringify(r,(_,v)=>v&&typeof v==="object"&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)).digest("hex");
  const state=async()=> (await db.query("SELECT to_jsonb(s) AS central,(SELECT jsonb_agg(h ORDER BY h.id) FROM siash_state_history h) AS history FROM siash_state s WHERE id=1")).rows[0];
  const proof={},shiftId=randomUUID(),nextId=randomUUID();
  const occurredAt=new Date().toISOString();
@@ -201,10 +201,14 @@ test("9.4.19 · dupla custódia em PostgreSQL isolado",{skip:process.env.SIASH_I
   const initial={shiftId,shiftClosed:false,shiftStarted:new Date(Date.now()-60000).toISOString(),shiftHistory:[{text:"Legado sem UUID"}],
    beds:Array.from({length:10},(_,i)=>({n:i+1,status:"Livre",profile:"Intensivo",rn:"",note:"",isolation:i>=8})),
    checklist:[],care:{},events:[],daily:[],shiftEvents:[],checklistHistory:[],careHistory:[],movements:[],bedMoves:[],profileHistory:[],picc:[],pipa:[]};
+  const episodeId=randomUUID();
+  Object.assign(initial.beds[0],{status:"Ocupado",rn:"Sintético 1"});
+  initial.movements.push({type:"Admissão",id:episodeId,bed:"1",rn:"Sintético 1",recordedBy:a,recordedAt:occurredAt});
+  initial.checklist.push({text:"Conferir",status:"Pendente"});
   await db.query("INSERT INTO siash_state(id,payload,revision) VALUES(1,$1,100) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,revision=100",[{state:initial}]);
   for(const user of users)proof[user]=expect(await call(user,"/state"),200).shiftProof;
   const put=async(row,patch)=>expect(await call(a,"/state",{payload:{state:{...row.payload.state,...patch}},base_revision:Number(row.revision)},"PUT"),200);
-  const closure={shiftId,startedAt:initial.shiftStarted,events:[],checklist:[],care:{}};
+  const closure={shiftId,startedAt:initial.shiftStarted,events:[],checklist:initial.checklist,care:{}};
   await put((await state()).central,{shiftClosed:true,shiftHistory:[...initial.shiftHistory,closure]});
   await put((await state()).central,{shiftId:nextId,shiftClosed:false});
   const before=await state(),body=draft();
@@ -237,6 +241,12 @@ test("9.4.19 · dupla custódia em PostgreSQL isolado",{skip:process.env.SIASH_I
    expect(await call(b),401,"SESSION_REVOKED");
    tokens[b]=expect(await call(b,"/login",{username:b,password}),200).token;
   });
+  await run("A10b revogação isolada da sessão após logout",async()=>{
+   tokens.second=expect(await call(b,"/login",{username:b,password}),200).token;
+   expect(await call("second",path+"/logout",{}),200);
+   expect(await call("second"),401,"SESSION_REVOKED");
+   expect(await call(b),200);
+  });
   await run("A11 revogação antes da decisão",async()=>{
    const row=await request();
    await db.query("UPDATE siash_users SET role='operational' WHERE username=$1",[s]);
@@ -249,6 +259,12 @@ test("9.4.19 · dupla custódia em PostgreSQL isolado",{skip:process.env.SIASH_I
   });
   for(const [id,value] of [["B02",nextId],["B03",randomUUID()]])await run(id+" UUID incompatível",async()=>{
    expect(await call(a,path,draft(a,{shiftId:value})),422,"ORIGIN_UNVERIFIED");
+  });
+  await run("B02b via comum não reincorpora complemento no próximo plantão",async()=>{
+   const payload=structuredClone(before.central.payload);
+   payload.state.shiftEvents.push({...first.original,shiftId:nextId});
+   expect(await call(a,"/state",{payload,base_revision:102},"PUT"),422,"SHIFT_RECORD_IDENTITY_CONFLICT");
+   assert.deepEqual(await state(),before);
   });
   await run("B04 histórico encerrado e auditoria imutáveis",async()=>{
    const payload=structuredClone(before.central.payload);payload.state.shiftHistory.at(-1).events.push({text:"indevido"});
@@ -264,6 +280,15 @@ test("9.4.19 · dupla custódia em PostgreSQL isolado",{skip:process.env.SIASH_I
    expect(await decide(s,{...first,digest:"0".repeat(64)}),422,"CONTENT_MISMATCH");
   });
   await run("B08 episódio incompatível",async()=>expect(await call(a,path,draft(a,{bed:"1",episodeId:randomUUID()})),422,"EPISODE_MISMATCH"));
+  await run("B08b cuidado com admissão confirmada e checklist sem alterar estado ativo",async()=>{
+   const record=draft(a,{kind:"care",bed:"1",episodeRn:"Sintético 1",episodeId,previous:null,next:{episodeRn:"Sintético 1",sae:"Concluída"}});
+   delete record.original.text;delete record.original.type;record.digest=digest(record.original);
+   assert.ok(expect(await decide(s,await request(a,record)),200).supplement_id);
+   const checklist=draft(a,{kind:"checklist",index:0,text:"Conferir",previousStatus:"Pendente",newStatus:"Realizado"});
+   delete checklist.original.type;checklist.digest=digest(checklist.original);
+   assert.ok(expect(await decide(o,await request(a,checklist)),200).supplement_id);
+   assert.deepEqual(await state(),before);
+  });
   await run("B09 identidade ausente",async()=>expect(await call(a,path,draft(a,{recordId:null})),422,"IDENTITY_REQUIRED"));
   await run("B10 legado preservado",async()=>assert.deepEqual((await state()).central.payload.state.shiftHistory,before.central.payload.state.shiftHistory));
   await run("C01 solicitação simultânea",async()=>{

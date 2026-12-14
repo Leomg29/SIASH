@@ -764,7 +764,7 @@ async function showCloudConflictPanel(){
    if(pending?.user===SESSION.user&&localShiftChanges&&shiftBoundary&&
     (base&&cloudBaseUser===SESSION.user||local.shiftId&&remoteState.shiftHistory?.some(h=>h?.shiftId===local.shiftId))){
     globalThis.lateShiftUI?.author(pending,remoteState,isCurrent);
-    if(msg)msg.textContent="Conciliação de plantão bloqueada: identidade ou encerramento do plantão original não comprovados. Rascunho integral preservado; exporte uma cópia e encaminhe à coordenação. Nenhum registro será atribuído ao plantão seguinte.";
+    if(msg)msg.textContent="Conciliação de plantão bloqueada. O rascunho permanece preservado. Confira a origem e solicite a recuperação dos registros elegíveis. Nenhum registro será atribuído ao plantão seguinte.";
     return;
    }
    const changed=["profileHistory","bedMoves"].filter(key=>
