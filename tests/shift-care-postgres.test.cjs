@@ -150,3 +150,158 @@ test("PR99 PostgreSQL: immutable shift/checklist/SAE, 409, 422, official stamps 
   assert.ok(trail.data.items.some(x=>x.actor===username&&x.action.includes("Reaberta:")));
  }finally{child.kill("SIGTERM");await db.end()}
 });
+
+test("9.4.19 · dupla custódia em PostgreSQL isolado",{skip:process.env.SIASH_ISOLATED_CI!=="1",timeout:120000},async t=>{
+ const target=new URL(process.env.DATABASE_URL);
+ assert.ok(["localhost","127.0.0.1"].includes(target.hostname));assert.equal(target.pathname,"/siash_ci");
+ const db=new (require("pg").Pool)({connectionString:target.href,ssl:false});
+ const {randomUUID,createHash}=require("node:crypto");
+ const secret="shift-synthetic-local-integration-2026",url="http://127.0.0.1:18919/api",path="/shift-recoveries";
+ const password="Synthetic!UTIN2026",tokens={},users=["late_a","late_b","late_s","late_o"];
+ const [a,b,s,o]=users;
+ let server;
+ async function start(){
+  server=spawn(process.execPath,["server.js"],{env:{...process.env,PORT:"18919",JWT_SECRET:secret,PGSSLMODE:"disable"},stdio:"inherit"});
+  for(let i=0;i<150;i++){
+   try{if((await fetch(url+"/health")).ok)return}catch{}
+   if(server.exitCode!==null)throw Error("Servidor indisponível");
+   await delay(100);
+  }
+  throw Error("Inicialização indisponível");
+ }
+ async function stop(){
+  if(server&&server.exitCode===null&&server.signalCode===null)await new Promise(done=>{server.once("exit",done);server.kill()});
+ }
+ async function call(user,route=path,body,method=body?"POST":"GET"){
+  const response=await fetch(url+route,{method,headers:{authorization:"Bearer "+tokens[user],"content-type":"application/json"},body:JSON.stringify(body)});
+  return {status:response.status,data:await response.json()};
+ }
+ const expect=(result,http,error)=>{
+  assert.equal(result.status,http,JSON.stringify(result.data));if(error)assert.equal(result.data.error,error);
+  return result.data;
+ };
+ const digest=r=>createHash("sha256").update(JSON.stringify(r,Object.keys(r).sort())).digest("hex");
+ const state=async()=> (await db.query("SELECT to_jsonb(s) AS central,(SELECT jsonb_agg(h ORDER BY h.id) FROM siash_state_history h) AS history FROM siash_state s WHERE id=1")).rows[0];
+ const proof={},shiftId=randomUUID(),nextId=randomUUID();
+ const occurredAt=new Date().toISOString();
+ function draft(user=a,attrs={}){
+  const original={recordId:randomUUID(),shiftId,author:user,occurredAt,kind:"event",type:"Comunicação",text:"Evidência sintética",...attrs};
+  return {original,proof:proof[user],digest:digest(original),justification:"Recuperação sintética após falha de rede"};
+ }
+ const request=async(user=a,body=draft(user))=>expect(await call(user,path,body),201);
+ const decide=(user,row,status="approved",reason="Conferência independente sintética")=>call(user,path+"/"+row.protocol+"/decision",{status,reason,digest:row.digest});
+ const run=(name,fn)=>t.test(name,fn);
+ try{
+  await start();
+  const hash=await require("bcryptjs").hash(password,4);
+  for(const user of users){
+   await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,$3)",[user,hash,user===s?"clinical_supervisor":user===o?"owner":"operational"]);
+   tokens[user]=expect(await call(user,"/login",{username:user,password}),200).token;
+  }
+  const initial={shiftId,shiftClosed:false,shiftStarted:new Date(Date.now()-60000).toISOString(),shiftHistory:[{text:"Legado sem UUID"}],
+   beds:Array.from({length:10},(_,i)=>({n:i+1,status:"Livre",profile:"Intensivo",rn:"",note:"",isolation:i>=8})),
+   checklist:[],care:{},events:[],daily:[],shiftEvents:[],checklistHistory:[],careHistory:[],movements:[],bedMoves:[],profileHistory:[],picc:[],pipa:[]};
+  await db.query("INSERT INTO siash_state(id,payload,revision) VALUES(1,$1,100) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,revision=100",[{state:initial}]);
+  for(const user of users)proof[user]=expect(await call(user,"/state"),200).shiftProof;
+  const put=async(row,patch)=>expect(await call(a,"/state",{payload:{state:{...row.payload.state,...patch}},base_revision:Number(row.revision)},"PUT"),200);
+  const closure={shiftId,startedAt:initial.shiftStarted,events:[],checklist:[],care:{}};
+  await put((await state()).central,{shiftClosed:true,shiftHistory:[...initial.shiftHistory,closure]});
+  await put((await state()).central,{shiftId:nextId,shiftClosed:false});
+  const before=await state(),body=draft();
+  let first,approved;
+  await run("A01 autor autenticado e autoria declarada",async()=>{
+   first=await request(a,body);assert.equal(first.status,"pending");assert.equal(first.evidence.author,"declared");assert.equal(first.requester,a);assert.deepEqual(first.original,body.original);
+  });
+  await run("A02 rascunho de terceiro",async()=>expect(await call(b,path,body),403,"AUTHOR_MISMATCH"));
+  await run("A03 operacional sem decisão",async()=>expect(await decide(b,first),403,"REVIEW_FORBIDDEN"));
+  await run("A04 supervisor efetiva",async()=>{
+   approved=expect(await decide(s,first),200);assert.equal(approved.status,"approved");assert.ok(approved.supplement_id);assert.equal(approved.reviewer,s);
+  });
+  await run("A05 proprietário efetiva",async()=>assert.ok(expect(await decide(o,await request()),200).supplement_id));
+  for(const [id,user] of [["A06",s],["A07",o]])await run(id+" dupla custódia "+user,async()=>{
+   const row=await request(user);
+   for(const action of ["approved","rejected"])expect(await decide(user,row,action),403,"SELF_REVIEW_FORBIDDEN");
+  });
+  await run("A08 rejeição auditada",async()=>{
+   const row=expect(await decide(o,await request(),"rejected"),200);
+   assert.equal(row.status,"rejected");assert.equal(row.supplement_id,null);assert.ok(row.reason&&row.decided_at);
+  });
+  await run("A09 justificativas obrigatórias",async()=>{
+   expect(await decide(s,await request(),"approved"," "),422,"INVALID_DECISION");
+   expect(await call(a,path,{...draft(),justification:""}),422,"JUSTIFICATION_REQUIRED");
+  });
+  await run("A10 sessão expirada ou revogada",async()=>{
+   tokens.expired=require("jsonwebtoken").sign({u:b},secret,{expiresIn:-1});
+   expect(await call("expired"),401);
+   await db.query("UPDATE siash_users SET password_hash=$1 WHERE username=$2",[await require("bcryptjs").hash(password,4),b]);
+   expect(await call(b),401,"SESSION_REVOKED");
+   tokens[b]=expect(await call(b,"/login",{username:b,password}),200).token;
+  });
+  await run("A11 revogação antes da decisão",async()=>{
+   const row=await request();
+   await db.query("UPDATE siash_users SET role='operational' WHERE username=$1",[s]);
+   try{expect(await decide(s,row),403,"REVIEW_FORBIDDEN")}
+   finally{await db.query("UPDATE siash_users SET role='clinical_supervisor' WHERE username=$1",[s])}
+  });
+  await run("A12 isolamento da lista",async()=>assert.deepEqual(expect(await call(b),200).items,[]));
+  await run("B01 referência imutável de origem",()=>{
+   assert.equal(approved.shift_id,shiftId);assert.equal(approved.closure_id,before.central.payload.state.shiftHistory.at(-1).id);
+  });
+  for(const [id,value] of [["B02",nextId],["B03",randomUUID()]])await run(id+" UUID incompatível",async()=>{
+   expect(await call(a,path,draft(a,{shiftId:value})),422,"ORIGIN_UNVERIFIED");
+  });
+  await run("B04 histórico encerrado e auditoria imutáveis",async()=>{
+   const payload=structuredClone(before.central.payload);payload.state.shiftHistory.at(-1).events.push({text:"indevido"});
+   expect(await call(a,"/state",{payload,base_revision:102},"PUT"),422,"SHIFT_HISTORY_IMMUTABLE");
+   await assert.rejects(db.query("UPDATE siash_shift_requests SET justification='Texto incorreto'"),/Immutable/);
+   await assert.rejects(db.query("DELETE FROM siash_shift_decisions WHERE FALSE"),/Immutable/);
+  });
+  await run("B05 alteração de autor com outra sessão",async()=>expect(await call(b,path,{...draft(b),proof:proof[a]}),422,"ORIGIN_UNVERIFIED"));
+  await run("B06 horário oficial indevido",async()=>expect(await call(a,path,draft(a,{recordedAt:occurredAt})),422,"INVALID_RECORD"));
+  await run("B07 conteúdo ou hash alterado",async()=>{
+   expect(await call(a,path,{...body,digest:"0".repeat(64)}),422,"CONTENT_MISMATCH");
+   expect(await call(a,path,draft(a,{recordId:body.original.recordId,text:"Substituição"})),409,"RECORD_CONFLICT");
+   expect(await decide(s,{...first,digest:"0".repeat(64)}),422,"CONTENT_MISMATCH");
+  });
+  await run("B08 episódio incompatível",async()=>expect(await call(a,path,draft(a,{bed:"1",episodeId:randomUUID()})),422,"EPISODE_MISMATCH"));
+  await run("B09 identidade ausente",async()=>expect(await call(a,path,draft(a,{recordId:null})),422,"IDENTITY_REQUIRED"));
+  await run("B10 legado preservado",async()=>assert.deepEqual((await state()).central.payload.state.shiftHistory,before.central.payload.state.shiftHistory));
+  await run("C01 solicitação simultânea",async()=>{
+   const d=draft(),results=await Promise.all([call(a,path,d),call(a,path,d)]);
+   assert.deepEqual(results.map(r=>r.status).sort(),[200,201]);assert.equal(results[0].data.protocol,results[1].data.protocol);
+  });
+  for(const [id,status] of [["C02","approved"],["C03","rejected"]])await run(id+" decisões concorrentes "+status,async()=>{
+   const row=await request(),results=await Promise.all([decide(s,row),decide(o,row,status)]);
+   assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+   const saved=(await db.query("SELECT * FROM siash_shift_decisions WHERE protocol=$1",[row.protocol])).rows;
+   assert.equal(saved.length,1);assert.equal(saved[0].status,results.find(r=>r.status===200).data.status);
+  });
+  await run("C04 retransmissão idempotente",async()=>{
+   assert.equal(expect(await call(a,path,body),200).protocol,first.protocol);
+   assert.deepEqual(expect(await decide(s,first),200),approved);
+  });
+  for(const [id,timing] of [["C05","BEFORE"],["C06","AFTER"]])await run(id+" falha "+timing+" e rollback",async()=>{
+   const row=await request();
+   await db.query(`CREATE FUNCTION ci_fail_shift() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$;
+    CREATE ${timing==="AFTER"?"CONSTRAINT":""} TRIGGER ci_fail_shift ${timing} INSERT ON siash_shift_decisions
+    ${timing==="AFTER"?"DEFERRABLE INITIALLY DEFERRED":""} FOR EACH ROW EXECUTE FUNCTION ci_fail_shift()`);
+   try{
+    expect(await decide(o,row),503,"RECOVERY_UNCONFIRMED");
+    assert.equal((await call(a)).data.items.find(x=>x.protocol===row.protocol).status,"pending");
+   }finally{await db.query("DROP TRIGGER ci_fail_shift ON siash_shift_decisions; DROP FUNCTION ci_fail_shift()")}
+   assert.ok(expect(await decide(o,row),200).supplement_id);
+  });
+  await run("C07 confirmação persistida sem consumir resposta",async()=>{
+   const row=await request();
+   const res=await fetch(url+path+"/"+row.protocol+"/decision",{method:"POST",headers:{authorization:"Bearer "+tokens[o],"content-type":"application/json"},body:JSON.stringify({status:"approved",reason:"Conferência independente sintética",digest:row.digest})});
+   await res.body.cancel();
+   const saved=(await db.query("SELECT supplement_id FROM siash_shift_decisions WHERE protocol=$1",[row.protocol])).rows[0];
+   assert.equal(expect(await decide(o,row),200).supplement_id,saved.supplement_id);
+  });
+  await run("C08 idempotência após reinício",async()=>{
+   await stop();await start();assert.deepEqual(expect(await call(a,path,body),200),approved);assert.deepEqual(expect(await decide(s,first),200),approved);
+  });
+  await run("C09 decisão encerrada",async()=>expect(await decide(o,first,"rejected"),409,"ALREADY_DECIDED"));
+  await run("C10 estado central e todos os snapshots intactos",async()=>assert.deepEqual(await state(),before));
+ }finally{await stop();await db.end()}
+});

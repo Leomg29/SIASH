@@ -354,6 +354,18 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
     await tab.waitForFunction(id=>S.shiftId===id,shiftA);
     await context.setOffline(true);
     await tab.waitForFunction(()=>!navigator.onLine);
+    const partial=await tab.evaluate(()=>{
+     const untouched=structuredClone(S);
+     for(const text of ["Primeiro sintético","Segundo sintético"]){
+      const event={type:"Comunicação",text};
+      S.events.push(event);shiftAudit("event",event);
+     }
+     if(!preserveCloudDraft("offline"))throw Error("Versão parcial indisponível");
+     const copy=cloudPending().state;
+     S=untouched;
+     return copy;
+    });
+    await tab.waitForFunction(()=>Date.now()>Date.parse(cloudPending().updatedAt));
     const original=await tab.evaluate(()=>{
      const event={type:"Registro assistencial sintético offline",text:"Continuidade de plantão"};
      S.events.push(event);shiftAudit("event",event);
@@ -450,6 +462,101 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
       assert.deepEqual(confirmed.payload.state[key],initial[key]);
      assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
     }finally{await fourth.close()}
+    const stable=await read();
+    const pendingState=()=>tab.evaluate(()=>cloudPending()?.state);
+    const submit=async item=>{
+     await item.locator("textarea").fill("Recuperação após indisponibilidade sintética");
+     const res=tab.waitForResponse(r=>r.url().endsWith("/api/shift-recoveries")&&r.request().method()==="POST");
+     await item.getByText("Solicitar recuperação tardia",{exact:true}).click();
+     const response=await res;
+     assert.equal(response.status(),201,await response.text());
+     return response.json();
+    };
+    const firstItem=tab.locator("#late-author article").first();
+    const submitted=await submit(firstItem);
+    assert.equal(submitted.shift_id,shiftA);
+    assert.equal(submitted.status,"pending");
+    assert.deepEqual(await pendingState(),original);
+    t.diagnostic("D01–D07 D15 D17 offline, encerramento, abertura, reconexão, reinício, autor, solicitação, isolamento e quatro plantões");
+    const manager=await browser.newPage();
+    async function openAs(p,user){
+     p.on("dialog",d=>d.accept());
+     await p.route("**/api/docs/**",r=>r.abort());
+     await p.goto(url,{waitUntil:"domcontentloaded"});
+     await p.fill("#login-user",user);await p.fill("#login-pass",password);
+     await p.click("#login-btn");await p.waitForSelector("#app-view:not(.hidden)");
+    }
+    await db.query("UPDATE siash_users SET role='clinical_supervisor' WHERE username=$1",[users[2]]);
+    await openAs(manager,users[2]);
+    await manager.click("#late-open");
+    const card=id=>manager.locator("#late-list article").filter({hasText:id});
+    const item=card(submitted.protocol);
+    await item.waitFor();
+    assert.ok((await item.innerText()).includes(submitted.digest));
+    assert.ok((await item.innerText()).includes(submitted.original.text));
+    await item.locator("textarea").fill("Conferência de registro sintético");
+    let decision;
+    await manager.route("**/shift-recoveries/*/decision",async route=>{
+     const response=await route.fetch();
+     decision=await response.json();
+     await route.abort("connectionreset");
+    },{times:1});
+    await item.getByText("Aprovar e efetivar",{exact:true}).click();
+    await item.getByText(/Sem confirmação/).waitFor();
+    assert.ok(decision.supplement_id);
+    assert.deepEqual(await pendingState(),original);
+    await manager.click("#late-refresh");
+    await card(submitted.protocol).getByText(/Aprovada e efetivada/).waitFor();
+    const saved=await db.query("SELECT * FROM siash_shift_decisions WHERE protocol=$1",[submitted.protocol]);
+    assert.equal(saved.rowCount,1);assert.equal(saved.rows[0].supplement_id,decision.supplement_id);
+    assert.equal(saved.rows[0].reviewer,users[2]);
+    t.diagnostic("D08 D09 D14 decisão persistida apesar de resposta interrompida");
+    await tab.click("#cloud-conflict-refresh");
+    const archive=p=>p.locator("#late-author button").filter({hasText:"Confirmar recuperação"});
+    await tab.locator("#late-author").getByText(/Aprovada e efetivada/).waitFor();
+    assert.ok((await tab.locator("#late-author").innerText()).includes(decision.supplement_id));
+    assert.equal(await archive(tab).count(),1,await tab.evaluate(()=>{
+     const p=cloudPending();return JSON.stringify(Object.keys(p.state).filter(k=>!cloudStatesEqual(p.state[k],p.baseState[k])));
+    }));
+    await tab.evaluate(()=>Object.defineProperty(navigator,"locks",{configurable:true,value:undefined})&&true);
+    await archive(tab).click();
+    await tab.locator("#late-author").getByText(/Web Locks indisponível/).waitFor();
+    assert.deepEqual(await pendingState(),original);
+    await tab.evaluate(()=>delete navigator.locks);
+    const twin=await context.newPage();
+    await openAs(twin,users[0]);
+    await twin.click("#cloud-review");await archive(twin).waitFor();
+    await Promise.all([archive(tab).click(),archive(twin).click()]);
+    await tab.waitForFunction(()=>cloudDraftEntries().length===1);
+    assert.deepEqual(await pendingState(),partial);
+    assert.deepEqual(await twin.evaluate(()=>cloudPending()?.state),partial);
+    await twin.close();
+    t.diagnostic("D10 D11 D16 D18 confirmação, Web Locks, duas abas e retenção da outra versão");
+    if(await tab.locator("#cloud-conflict-panel").isVisible())await tab.click("#cloud-conflict-close");
+    await tab.click("#cloud-review");
+    const partialRequest=await submit(firstItem);
+    await manager.click("#late-refresh");
+    const partialCard=card(partialRequest.protocol);
+    await partialCard.locator("textarea").fill("Aprovação parcial sintética");
+    await partialCard.getByText("Aprovar e efetivar",{exact:true}).click();
+    await partialCard.getByText(/Aprovada e efetivada/).waitFor();
+    await tab.click("#cloud-conflict-refresh");
+    await firstItem.getByText(/Aprovada e efetivada/).waitFor();
+    assert.equal(await archive(tab).count(),0);
+    assert.deepEqual(await pendingState(),partial);
+    const rejected=await submit(tab.locator("#late-author article").nth(1));
+    await manager.click("#late-refresh");
+    const rejectCard=card(rejected.protocol);
+    await rejectCard.locator("textarea").fill("Rejeição fundamentada sintética");
+    await rejectCard.getByText("Rejeitar",{exact:true}).click();
+    await rejectCard.getByText(/Rejeitada/).waitFor();
+    await tab.click("#cloud-conflict-refresh");
+    await tab.locator("#late-author h4").filter({hasText:"Rejeitada"}).waitFor();
+    assert.deepEqual(await pendingState(),partial);
+    assert.equal(await archive(tab).count(),0);
+    assert.deepEqual(await read(),stable);
+    t.diagnostic("D12 D13 E09 rejeição e aprovação parcial mantêm rascunho e estado central");
+    await manager.close();
    }finally{
     await context?.close();
     await fs.rm(profile,{recursive:true,force:true});
