@@ -160,6 +160,7 @@ async function cloudPendingLocked(fn){
  try{return await navigator.locks.request("siash_cloud_pending_v1",{mode:"exclusive"},fn)}
  catch(e){recoveryStorageError();return false;}
 }
+let activeShiftProof=null;
 function preserveCloudDraft(reason){
  const user=SESSION.user;
  try{
@@ -169,6 +170,8 @@ function preserveCloudDraft(reason){
   const state=JSON.parse(JSON.stringify(S));
   const hasBase=cloudBaseUser===user&&cloudBaseSnapshot;
   const draft={user,reason,revision:hasBase?cloudBaseRevision:SIASH_CLOUD.revision,baseRevision:hasBase?cloudBaseRevision:null,baseState:hasBase?cloudBaseSnapshot:null,state,updatedAt:new Date().toISOString()};
+  if(activeShiftProof?.origin?.user===user&&activeShiftProof.origin.shiftId===state.shiftId&&activeShiftProof.origin.revision===draft.baseRevision)
+   draft.shiftProof=activeShiftProof;
   const key=cloudDraftKey(draft), previous=readCloudDraft(key);
   if(previous&&!cloudDraftContentEqual(previous.draft,draft))throw Error("Colisão de chave de rascunho.");
   if(!previous)localStorage.setItem(key,JSON.stringify(draft));
@@ -292,9 +295,12 @@ function cloudDraftIsCurrent(pending,remote){return !!(pending&&remote?.exists&&
 
 function cloudHeaders(extra={}){return {...extra,...(SIASH_CLOUD.token?{Authorization:"Bearer "+SIASH_CLOUD.token}:{})}}
 async function cloudJson(url,opts={}){
+ const proofSession=SESSION;
  const res=await fetch(url,{...opts,headers:cloudHeaders({"Content-Type":"application/json",...(opts.headers||{})})});
  const data=await res.json().catch(()=>({}));
  if(!res.ok){const err=new Error(data.error||`Erro Cloud ${res.status}`);err.status=res.status;err.conflict=!!data.conflict;throw err;}
+ if(proofSession===SESSION&&url==="/api/state"&&data.shiftProof?.origin?.user===SESSION.user&&
+   (activeShiftProof?.origin?.user!==SESSION.user||activeShiftProof.origin.revision<=data.shiftProof.origin.revision))activeShiftProof=data.shiftProof;
  return data;
 }
 // Bound read-only reconciliation requests; never infer a PUT outcome from a timeout.
@@ -698,6 +704,7 @@ async function showCloudConflictPanel(){
  async function loadRemote(){
   if(saving)return;
   const request=++consultation;
+  globalThis.lateShiftUI?.reset();
   proposal=null;if(confirm){confirm.disabled=true;confirm.onclick=null;}
   if(resolutions)resolutions.replaceChildren();
   let pending;
@@ -754,7 +761,9 @@ async function showCloudConflictPanel(){
    const shiftFields=["events","shiftEvents","checklist","checklistHistory","care","careHistory","shiftHistory","shiftId","shiftClosed","shiftStarted"];
    const localShiftChanges=shiftFields.some(key=>!cloudStatesEqual(local[key],base?.[key])&&!cloudStatesEqual(local[key],remoteState[key]));
    const shiftBoundary=!base||base.shiftId!==remoteState.shiftId||base.shiftStarted!==remoteState.shiftStarted||!!base.shiftClosed!==!!remoteState.shiftClosed||!!remoteState.shiftClosed;
-   if(base&&cloudBaseUser===SESSION.user&&localShiftChanges&&shiftBoundary){
+   if(pending?.user===SESSION.user&&localShiftChanges&&shiftBoundary&&
+    (base&&cloudBaseUser===SESSION.user||local.shiftId&&remoteState.shiftHistory?.some(h=>h?.shiftId===local.shiftId))){
+    globalThis.lateShiftUI?.author(pending,remoteState,isCurrent);
     if(msg)msg.textContent="Conciliação de plantão bloqueada: identidade ou encerramento do plantão original não comprovados. Rascunho integral preservado; exporte uma cópia e encaminhe à coordenação. Nenhum registro será atribuído ao plantão seguinte.";
     return;
    }
@@ -1151,7 +1160,14 @@ function save(){
  scheduleCloudSave();renderAll();
 }
 function shiftUid(){return crypto.randomUUID()}
-function shiftAudit(kind,data){const key=kind==="checklist"?"checklistHistory":kind==="care"?"careHistory":"shiftEvents";if(!S.shiftId||S.shiftId==="legado")S.shiftId=shiftUid();S[key].push({...data,shiftId:S.shiftId})}
+function shiftAudit(kind,data){const key=kind==="checklist"?"checklistHistory":kind==="care"?"careHistory":"shiftEvents";if(!S.shiftId||S.shiftId==="legado")S.shiftId=shiftUid();// Bed movement audit has its own exact server contract.
+ const record={...data,shiftId:S.shiftId};
+ if(data.baseRevision===undefined&&SESSION.user&&activeShiftProof?.origin?.shiftId===S.shiftId&&activeShiftProof.origin.user===SESSION.user){
+  Object.assign(record,{kind,recordId:shiftUid(),occurredAt:new Date().toISOString(),author:SESSION.user});
+  const episode=activeShiftProof.origin.episodes[data.bed];
+  if(episode&&episode.rn===S.beds.find(b=>String(b.n)===String(data.bed))?.rn)record.episodeId=episode.id;
+ }
+ S[key].push(record)}
 function addBedShiftEvent(event){
  shiftAudit("event",{...event});
  S.events.unshift(event);
@@ -2169,11 +2185,11 @@ $("owner-create-btn").addEventListener("click",async()=>{
  }catch(e){alert(e.message||"Falha na configuração Cloud.")}
 })
 $("login-btn").addEventListener("click",async()=>{const user=$("login-user").value.trim(),pass=$("login-pass").value,sec=securityState();$("login-feedback").textContent="";try{let role=null;if(SIASH_CLOUD.enabled){const auth=await cloudAuthenticate(user,pass,false);role=auth.role;SESSION={authenticated:true,role,user:auth.user||user};await cloudLoadAfterLogin();await applyPendingBackupAfterLogin()}else{if(sec&&user===sec.ownerUser&&(await sha256(user+"|"+pass))===sec.ownerHash)role="owner";else if(OPERATIONAL_USERS[user]===pass)role="operational";if(!role)throw new Error("Usuário ou senha inválidos.");SESSION={authenticated:true,role,user}}rememberLogin(SESSION.user||user);$("login-view").classList.add("hidden");$("app-view").classList.remove("hidden");$("logged-user").textContent=SESSION.user;applyPermissions();if(role==="owner")auditAdmin("Login do Administrador Proprietário.");renderAll();refreshMidnightCensusStatus();if(role==="owner")setTimeout(()=>migrateLegacyWordDocsIfNeeded().catch(e=>console.error("Migração automática .doc",e)),700)}catch(e){$("login-feedback").textContent=e.message||"Falha no login."}})
-$("logout-btn").addEventListener("click",async()=>{const session=SESSION,write=SIASH_CLOUD.draftPendingWrite;if(write&&(!await write||write!==SIASH_CLOUD.draftPendingWrite)){alert("Gravação local ainda não confirmada; saída bloqueada.");return;}if(session!==SESSION)return;if(SIASH_CLOUD.syncing){alert("Aguarde o envio em andamento.");return;}if(cloudPending()&&!(confirm("Há dados não sincronizados. Preservar rascunho neste navegador e sair? O próximo plantão não verá estes dados até a recuperação pelo autor.")&&await parkCloudDraft())){if(!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&SIASH_CLOUD.token)scheduleCloudSave({retry:true});alert(SIASH_CLOUD.conflict?"Há um rascunho protegido deste usuário. Concilie antes da troca de plantão.":"Aguarde a confirmação do salvamento antes de sair. Depois, clique novamente em Sair.");return;}if(session!==SESSION||SIASH_CLOUD.syncing||write!==SIASH_CLOUD.draftPendingWrite)return;clearTimeout(cloudSaveTimer);clearTimeout(cloudRetryTimer);SIASH_CLOUD.draftPendingWrite=null;SIASH_CLOUD.token="";sessionStorage.removeItem("siash_cloud_token");SESSION={authenticated:false,role:null,user:null};$("change-password-panel")?.classList.add("hidden");$("change-password-form")?.reset();$("app-view").classList.add("hidden");$("login-view").classList.remove("hidden");initSecurityUI()})
+$("logout-btn").addEventListener("click",async()=>{const session=SESSION,write=SIASH_CLOUD.draftPendingWrite;if(write&&(!await write||write!==SIASH_CLOUD.draftPendingWrite)){alert("Gravação local ainda não confirmada; saída bloqueada.");return;}if(session!==SESSION)return;if(SIASH_CLOUD.syncing){alert("Aguarde o envio em andamento.");return;}if(cloudPending()&&!(confirm("Há dados não sincronizados. Preservar rascunho neste navegador e sair? O próximo plantão não verá estes dados até a recuperação pelo autor.")&&await parkCloudDraft())){if(!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&SIASH_CLOUD.token)scheduleCloudSave({retry:true});alert(SIASH_CLOUD.conflict?"Há um rascunho protegido deste usuário. Concilie antes da troca de plantão.":"Aguarde a confirmação do salvamento antes de sair. Depois, clique novamente em Sair.");return;}if(session!==SESSION||SIASH_CLOUD.syncing||write!==SIASH_CLOUD.draftPendingWrite)return;clearTimeout(cloudSaveTimer);clearTimeout(cloudRetryTimer);SIASH_CLOUD.draftPendingWrite=null;globalThis.lateShiftUI?.logout();activeShiftProof=null;SIASH_CLOUD.token="";sessionStorage.removeItem("siash_cloud_token");SESSION={authenticated:false,role:null,user:null};$("change-password-panel")?.classList.add("hidden");$("change-password-form")?.reset();$("app-view").classList.add("hidden");$("login-view").classList.remove("hidden");initSecurityUI()})
 $("refresh-dashboard").addEventListener("click",renderAll)
 $("close-shift").addEventListener("click",()=>{if(S.shiftClosed)return alert("Plantão já encerrado; inicie o próximo.");const a=shiftAlerts();if(!confirm(`Encerrar plantão? Checklist pendente: ${a.pending}; pendências críticas abertas: ${a.critical}. Nenhuma tarefa será concluída automaticamente.`))return;S.shiftId=S.shiftId||shiftUid();S.shiftHistory.push({shiftId:S.shiftId,startedAt:S.shiftStarted,closedAt:"Aguardando servidor",checklist:structuredClone(S.checklist),events:structuredClone(S.events),care:structuredClone(S.care)});S.shiftClosed=true;save()});
 $("reset-shift").addEventListener("click",()=>{if(!S.shiftClosed)return alert("Encerre o plantão atual antes de iniciar outro.");if(!confirm("Iniciar novo plantão com checklist pendente? O histórico anterior permanecerá consultável."))return;S.shiftId=shiftUid();S.shiftClosed=false;S.checklist=CHECKS.map(x=>({text:x,status:"Pendente"}));S.events=[];S.shiftStarted=new Date().toISOString();save()})
-$("event-form").addEventListener("submit",e=>{e.preventDefault();if(!$("ev-text").value.trim())return;S.events.unshift({when:nowBR(),type:$("ev-type").value,bed:$("ev-bed").value,text:$("ev-text").value.trim()});shiftAudit("event",{type:$("ev-type").value,bed:$("ev-bed").value,text:$("ev-text").value.trim()});$("ev-text").value="";save()})
+$("event-form").addEventListener("submit",e=>{e.preventDefault();if(!$("ev-text").value.trim())return;S.events.unshift({when:nowBR(),type:$("ev-type").value,bed:$("ev-bed").value,text:$("ev-text").value.trim()});shiftAudit("event",{...S.events[0]});$("ev-text").value="";save()})
 $("daily-form").addEventListener("submit",e=>{e.preventDefault();if($("d-altas-todas-canguru").checked){syncAllDischargesToCanguru();const existing=S.daily.find(x=>x.date===$("d-date").value);if((Number(existing?.canguru)||0)>0){alert("Este dia possui registro histórico de Canguru. Desmarque a opção e confira os dados antes de salvar, para evitar contagem duplicada.");return;}}const issue=validateDailyCanguruSubset($("d-altas").value,$("d-alta-canguru").value,S.daily.find(x=>x.date===$("d-date").value)?.canguru);if(issue){alert(issue);return;}const date=$("d-date").value;const previous=S.daily.find(x=>x.date===date);const rawCount=$("d-internados").value.trim();if(rawCount===""||!Number.isSafeInteger(Number(rawCount))||Number(rawCount)<0||Number(rawCount)>10){alert("Informe o total real de internados, entre 0 e 10.");return;}if(previous?.censusConference&&Number(rawCount)!==previous.censusConference.count){alert("Censo confirmado: utilize o fluxo de retificação para alterar o total.");return;}const r={...(previous||{}),date,internados:Number(rawCount),admissoes:+$("d-admissoes").value||0,altas:+$("d-altas").value||0,transferencias:+$("d-transferencias").value||0,obitos:+$("d-obitos").value||0,pipa:(S.daily.find(x=>x.date===date)?.pipa||0),altaPediatria:(S.daily.find(x=>x.date===date)?.altaPediatria||0),altaCanguru:+$("d-alta-canguru").value||0,picc:piccInsertedOn(date),pezinho:+$("d-pezinho").value||0,intub:+$("d-intub").value||0,vm:+$("d-vm").value||0,extubProg:+$("d-extub-prog").value||0,extub:+$("d-extub").value||0,lpp:+$("d-lpp").value||0,hypothermia:thermalCount(date,"Hipotermia"),hyperthermia:thermalCount(date,"Hipertermia"),obs:$("d-obs").value.trim()};if(previous?.censusConferenceHistory)r.censusConferenceHistory=previous.censusConferenceHistory;if(previous?.censusConference){if(Number(previous.internados)===r.internados)r.censusConference=previous.censusConference;else{r.censusConferenceHistory=[...(r.censusConferenceHistory||[]),previous.censusConference];delete r.censusConference;}}S.daily=S.daily.filter(x=>x.date!==r.date);S.daily.push(r);S.daily.sort((a,b)=>a.date.localeCompare(b.date));save();showToast("Dados salvos",1000)})
 $("census-close").addEventListener("click",()=>{
  if(censusConferencePending)return;
