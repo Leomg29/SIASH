@@ -1144,7 +1144,7 @@ function save(){
  scheduleCloudSave();renderAll();
 }
 function shiftUid(){return crypto.randomUUID()}
-function shiftAudit(kind,data){const key=kind==="checklist"?"checklistHistory":kind==="care"?"careHistory":"shiftEvents";S[key].push({shiftId:S.shiftId||"legado",...data})}
+function shiftAudit(kind,data){const key=kind==="checklist"?"checklistHistory":kind==="care"?"careHistory":"shiftEvents";if(!S.shiftId||S.shiftId==="legado")S.shiftId=shiftUid();S[key].push({...data,shiftId:S.shiftId})}
 function addBedShiftEvent(event){
  shiftAudit("event",{...event});
  S.events.unshift(event);
