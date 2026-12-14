@@ -61,7 +61,10 @@ test("PR96 isolated PostgreSQL: append-only histories, atomic rollback and stale
   assert.equal((await put(broken,2)).status,503);
   assert.equal(await count(),n);
   assert.deepEqual((await db.query("SELECT revision,payload FROM siash_state WHERE id=1")).rows,final.rows);
-  const attempts=await Promise.all([put(next,2),put(next,2)]);
+  const rival=clone(next);
+  rival.state.shiftId=require("node:crypto").randomUUID();
+  rival.state.shiftEvents[0].shiftId=rival.state.shiftId;
+  const attempts=await Promise.all([put(next,2),put(rival,2)]);
   assert.deepEqual(attempts.map(x=>x.status).sort(),[200,409]);
   assert.equal(await count(),n+1);
   const remote=(await db.query("SELECT revision,payload FROM siash_state WHERE id=1")).rows[0];
@@ -72,5 +75,15 @@ test("PR96 isolated PostgreSQL: append-only histories, atomic rollback and stale
   assert.equal(result.profileHistory[1].recordedBy,username);
   assert.equal(result.profileHistory[1].recordedAt,result.shiftEvents[0].recordedAt);
   assert.deepEqual(result.events,s.events);
+  const winner=attempts[0].status===200?next:rival;
+  assert.equal(result.shiftId,winner.state.shiftId);
+  assert.equal(result.shiftEvents[0].shiftId,result.shiftId);
+  const tampered=clone(remote.payload);
+  tampered.state.shiftId=require("node:crypto").randomUUID();
+  const denied=await put(tampered,3);
+  assert.equal(denied.status,422);
+  assert.equal(denied.body.error,"SHIFT_CLOSURE_REQUIRED");
+  assert.deepEqual((await db.query("SELECT revision,payload FROM siash_state WHERE id=1")).rows,[remote]);
+  assert.equal(await count(),n+1);
  }finally{child.kill("SIGTERM");await db.end()}
 });
