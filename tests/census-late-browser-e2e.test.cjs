@@ -368,6 +368,10 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
     const opened={...row.payload.state,shiftId:shiftB,shiftClosed:false,shiftStarted:new Date().toISOString(),events:[]};
     assert.equal((await put(row,opened,users[1])).status,200);
     const afterHandoff=await read();
+    await context.setOffline(false);
+    await tab.waitForFunction(()=>navigator.onLine);
+    assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
+    assert.deepEqual(await read(),afterHandoff);
     await context.close();context=null;
     await launch();
     await login(users[1]);
@@ -380,6 +384,35 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
     assert.equal(await tab.locator("#cloud-conflict-confirm").isEnabled(),false);
     assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
     assert.deepEqual(await read(),afterHandoff);
+    // Two authenticated sessions compete for the same revision. Exactly one closure wins.
+    const otherModules=state=>{
+     const {shiftId,shiftHistory,shiftClosed,shiftStarted,events,...rest}=state;
+     return rest;
+    };
+    let current=afterHandoff;
+    const ids=[shiftA,shiftB,crypto.randomUUID(),crypto.randomUUID()];
+    for(let i=1;i<3;i++){
+     const active=current.payload.state;
+     const snapshot={shiftId:active.shiftId,startedAt:active.shiftStarted,events:active.events,
+      checklist:active.checklist||[],care:active.care||{}};
+     const closing={...active,shiftClosed:true,shiftHistory:[...active.shiftHistory,snapshot]};
+     const results=await Promise.all([put(current,closing,users[i]),put(current,closing,users[i+1])]);
+     assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+     const conflict=await results.find(r=>r.status===409).json();
+     assert.equal(conflict.conflict,true);
+     const closedRow=await read();
+     assert.equal(Number(closedRow.revision),Number(current.revision)+1);
+     assert.equal(conflict.current_revision,Number(closedRow.revision));
+     assert.equal(closedRow.payload.state.shiftHistory.at(-1).recordedBy,users[i+results.findIndex(r=>r.status===200)]);
+     const opening={...closedRow.payload.state,shiftId:ids[i+1],shiftClosed:false,events:[],shiftStarted:new Date().toISOString()};
+     assert.equal((await put(closedRow,opening,users[i+1])).status,200);
+     current=await read();
+     assert.equal(current.payload.state.shiftId,ids[i+1]);
+     assert.deepEqual(current.payload.state.shiftHistory.slice(-i-1).map(h=>h.shiftId),ids.slice(0,i+1));
+     assert.deepEqual(otherModules(current.payload.state),otherModules(initial));
+     assert.deepEqual(current.payload.state.events,[]);
+     assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
+    }
 
    }finally{
     await context?.close();

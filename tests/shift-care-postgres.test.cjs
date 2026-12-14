@@ -1,7 +1,7 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict");
 const {spawn}=require("node:child_process"),{setTimeout:delay}=require("node:timers/promises");
-test("PR99 PostgreSQL: immutable shift/checklist/SAE, 409, 422, official stamps and pending reopening",{skip:process.env.SIASH_ISOLATED_CI!=="1",timeout:120000},async()=>{
+test("PR99 PostgreSQL: immutable shift/checklist/SAE, 409, 422, official stamps and pending reopening",{skip:process.env.SIASH_ISOLATED_CI!=="1",timeout:120000},async(t)=>{
  assert.match(process.env.DATABASE_URL||"",/siash_ci/);
  const {Pool}=require("pg"),bcrypt=require("bcryptjs"),db=new Pool({connectionString:process.env.DATABASE_URL,ssl:false});
  const port=18918,url="http://127.0.0.1:"+port;
@@ -39,6 +39,83 @@ test("PR99 PostgreSQL: immutable shift/checklist/SAE, 409, 422, official stamps 
   assert.equal((await put(next,2)).status,200);
   const row=(await db.query("SELECT payload,revision FROM siash_state WHERE id=1")).rows[0];assert.equal(Number(row.revision),3);assert.deepEqual(row.payload.state.shiftHistory[0],persisted.payload.state.shiftHistory[0]);
   assert.equal(Number((await db.query("SELECT COUNT(*) n FROM siash_state_history")).rows[0].n),historyBefore+2);
+  const readFull=async()=> (await db.query(`
+    SELECT to_jsonb(s) AS central,
+      (SELECT jsonb_agg(h ORDER BY h.id) FROM siash_state_history h) AS history
+    FROM siash_state s WHERE s.id=1`)).rows[0];
+  let baseline=await readFull();
+  const reject=async(change,error,path)=>{
+   const candidate=clone(baseline.central.payload);
+   change(candidate.state);
+   const result=await put(candidate,baseline.central.revision);
+   assert.deepEqual(result,{status:422,data:{error,path}});
+   assert.deepEqual(await readFull(),baseline);
+   t.diagnostic("422 "+error+" "+path+" | revisão "+baseline.central.revision+" intacta");
+  };
+  const closeCurrent=async()=>{
+   const candidate=clone(baseline.central.payload),s=candidate.state;
+   s.shiftHistory.push({shiftId:s.shiftId,events:s.events,checklist:s.checklist,care:s.care});
+   s.shiftClosed=true;
+   const response=await put(candidate,baseline.central.revision);
+   assert.equal(response.status,200,JSON.stringify(response.data));
+   baseline=await readFull();
+  };
+  await reject(s=>{
+   s.shiftHistory.push({shiftId:s.shiftId,events:s.events,checklist:s.checklist,care:s.care});
+   s.shiftClosed=true;s.checklist=[];
+  },"SHIFT_CLOSURE_SNAPSHOT_INVALID","shiftHistory");
+  await closeCurrent();
+  const sealed=clone(baseline);
+  for(const [id,key] of [["H01","shiftEvents"],["H02","checklistHistory"],["H03","careHistory"]]){
+   await t.test(id+" bloqueia acréscimo em "+key,async()=>{
+    await reject(s=>s[key].push({shiftId:s.shiftId,bed:1,episodeRn:"RN-A",text:"tardio"}),
+      "SHIFT_CLOSED_IMMUTABLE",key+".0");
+    if(id==="H01")await reject(s=>s.events.push({text:"tardio"}),"SHIFT_CLOSED_IMMUTABLE","shiftId");
+   });
+  }
+  await t.test("H04 revisão central",async()=>assert.equal((await readFull()).central.revision,4));
+  await t.test("H05 linha central e todos os snapshots PostgreSQL",async()=>assert.deepEqual(await readFull(),sealed));
+  const open=(s,id)=>{s.shiftId=id;s.shiftClosed=false;s.events=[]};
+  await t.test("H07 UUID encerrado inclusive variação de caixa",async()=>{
+   for(const id of [shiftId,shiftId.toUpperCase()])await reject(s=>open(s,id),"SHIFT_ID_REUSE_BLOCKED","shiftId");
+   await reject(s=>open(s,s.shiftId),"SHIFT_CLOSED_IMMUTABLE","shiftId");
+  });
+  await t.test("H09 autoria e horários oficiais",async()=>{
+   for(const field of ["recordedBy","recordedAt","closedAt"])
+    await reject(s=>s.shiftHistory[1][field]="forjado","SHIFT_HISTORY_IMMUTABLE","shiftHistory.1");
+  });
+  await t.test("H06 abertura legítima HTTP 200",async()=>{
+   const candidate=clone(sealed.central.payload);
+   open(candidate.state,require("node:crypto").randomUUID());
+   assert.equal((await put(candidate,4)).status,200);
+   baseline=await readFull();
+   assert.equal(baseline.central.revision,5);
+   assert.equal(baseline.central.payload.state.shiftId,candidate.state.shiftId);
+  });
+  await t.test("H10 plantão ativo HTTP 200 e carimbos oficiais",async()=>{
+   const candidate=clone(baseline.central.payload),s=candidate.state;
+   s.events.push({text:"Teste ativo"});
+   s.checklist[0].status="Realizado";
+   s.care["1"].sae="Concluída";
+   const keys=["shiftEvents","checklistHistory","careHistory"];
+   for(const key of keys)s[key].push({shiftId:s.shiftId,bed:1,episodeRn:"RN-A",text:"Teste ativo"});
+   const response=await put(candidate,5);
+   assert.equal(response.status,200,JSON.stringify(response.data));
+   baseline=await readFull();
+   assert.equal(baseline.central.revision,6);
+   const saved=baseline.central.payload.state;
+   for(const key of ["events","checklist","care"])assert.deepEqual(saved[key],s[key]);
+   for(const key of keys){
+    assert.equal(saved[key][0].recordedBy,username);
+    assert.ok(Date.parse(saved[key][0].recordedAt));
+    assert.equal(saved[key][0].shiftId,s.shiftId);
+   }
+  });
+  await t.test("H08 legado sem UUID e histórico preservados",async()=>{
+   const history=(await readFull()).central.payload.state.shiftHistory;
+   assert.deepEqual(history,sealed.central.payload.state.shiftHistory);
+   assert.deepEqual(history[0].events,[legacyEvent]);
+  });
   await request("/api/pending","GET");await request("/api/pending","GET");
   const legacy=await db.query("SELECT COUNT(*)::int AS n FROM siash_pending_tasks WHERE legacy_key='siash-state-pending-0'");
   assert.equal(legacy.rows[0].n,1);
