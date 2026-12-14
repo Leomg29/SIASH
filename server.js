@@ -28,6 +28,7 @@ const pool = new Pool({
 app.use(express.json({ limit: "25mb" }));
 app.use(express.raw({ type: "application/octet-stream", limit: "40mb" }));
 
+const shiftRecovery=require("./shift-recovery.cjs")(JWT_SECRET);
 async function initDb(){
   await pool.query(`
     CREATE TABLE IF NOT EXISTS siash_users(
@@ -199,6 +200,7 @@ async function initDb(){
         CHECK(role IN ('owner','operational','clinical_supervisor'));
     END IF;
   END $role$;`);
+  await pool.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql"),"utf8"));
 }
 const STRONG_PASSWORD=/[!@#$%^&*._-]/;
 function validNewPassword(password){return typeof password==="string"&&password.length>=10&&password.length<=128&&STRONG_PASSWORD.test(password)}
@@ -208,7 +210,7 @@ async function databaseRole(username,client=pool){
  return q.rows[0]?.role||null;
 }
 function canDecideClinical(role){return CLINICAL_DECISION_ROLES.has(role)}
-function tokenFor(user){ return jwt.sign({u:user.username,r:user.role}, JWT_SECRET,{expiresIn:"12h"}); }
+function tokenFor(user){ return jwt.sign({u:user.username,r:user.role,cv:shiftRecovery.credential(user.password_hash)}, JWT_SECRET,{expiresIn:"12h"}); }
 async function auth(req,res,next){
   const h=req.headers.authorization||"";
   const token=h.startsWith("Bearer ")?h.slice(7):"";
@@ -239,7 +241,7 @@ app.post("/api/bootstrap", async(req,res)=>{
   const hash=await bcrypt.hash(password,12);
   await pool.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'owner')",[username,hash]);
   await audit(username,"Administrador Proprietário Cloud criado.");
-  const user={username,role:"owner"};
+  const user={username,role:"owner",password_hash:hash};
   res.json({token:tokenFor(user),role:"owner",user:username});
 });
 
@@ -371,11 +373,12 @@ app.get("/api/census/midnight-status",auth,async(req,res)=>{
   res.json({status:result.status,referenceDate,reason:result.reason||null,legacyAutomaticRecordExists:legacy.rows.length>0,...(result.status==="manual"?{responsible:result.responsible,registeredAt:result.registeredAt}:{})});
  }catch(err){res.status(503).json({status:"unavailable",error:"Não foi possível verificar o fechamento do censo."})}
 });
+shiftRecovery.mount(app,pool,auth);
 app.get("/api/state",auth,async(req,res)=>{
   await reconcileMidnightCensus();
   const q=await pool.query("SELECT payload,updated_at,updated_by,revision FROM siash_state WHERE id=1");
   if(!q.rows.length) return res.json({exists:false});
-  res.json({exists:true,payload:q.rows[0].payload,updated_at:q.rows[0].updated_at,updated_by:q.rows[0].updated_by,revision:Number(q.rows[0].revision)});
+  res.json({shiftProof:shiftRecovery.issue(req.user.u,q.rows[0].payload?.state,q.rows[0].revision),exists:true,payload:q.rows[0].payload,updated_at:q.rows[0].updated_at,updated_by:q.rows[0].updated_by,revision:Number(q.rows[0].revision)});
 });
 // Impede remoção, adulteração e cancelamentos falsificados de encaminhamentos PIPA.
 // Retorna a carga normalizada e eventos a persistir atomicamente com o estado.
@@ -549,7 +552,7 @@ app.put("/api/state",auth,async(req,res)=>{
     await client.query("INSERT INTO siash_state_history(payload,saved_by,reason) VALUES($1,$2,$3)",[cur.rows[0].payload,req.user.u,historyReason]);
     const updated=await client.query("UPDATE siash_state SET payload=$1,updated_at=NOW(),updated_by=$2,revision=revision+1 WHERE id=1 RETURNING revision,updated_at",[payload,req.user.u]);
     await client.query("COMMIT");
-    return res.json({ok:true,census_conference_stamps:newDaily.filter(d=>d?.censusConference&&!oldDaily.find(o=>o?.date===d.date)?.censusConference).map(d=>({date:d.date,conference:d.censusConference})),shift_event_stamps:shiftEventStamps,picc_event_stamps:piccEventStamps,bed_event_stamps:Object.fromEntries(["bedMoves","profileHistory","movements"].map(key=>[key,(payload.state?.[key]||[]).slice((cur.rows[0].payload?.state?.[key]||[]).length).map((event,i)=>({index:i+(cur.rows[0].payload?.state?.[key]||[]).length,event}))])),revision:Number(updated.rows[0].revision),updated_at:updated.rows[0].updated_at,pipa_cancellations:pipaAudit.events.map(e=>({index:e.index,cancelledAt:payload.state.pipa[e.index].cancelledAt,cancelledBy:req.user.u,cancelReason:payload.state.pipa[e.index].cancelReason}))});
+    return res.json({ok:true,shiftProof:shiftRecovery.issue(req.user.u,payload.state,updated.rows[0].revision),census_conference_stamps:newDaily.filter(d=>d?.censusConference&&!oldDaily.find(o=>o?.date===d.date)?.censusConference).map(d=>({date:d.date,conference:d.censusConference})),shift_event_stamps:shiftEventStamps,picc_event_stamps:piccEventStamps,bed_event_stamps:Object.fromEntries(["bedMoves","profileHistory","movements"].map(key=>[key,(payload.state?.[key]||[]).slice((cur.rows[0].payload?.state?.[key]||[]).length).map((event,i)=>({index:i+(cur.rows[0].payload?.state?.[key]||[]).length,event}))])),revision:Number(updated.rows[0].revision),updated_at:updated.rows[0].updated_at,pipa_cancellations:pipaAudit.events.map(e=>({index:e.index,cancelledAt:payload.state.pipa[e.index].cancelledAt,cancelledBy:req.user.u,cancelReason:payload.state.pipa[e.index].cancelReason}))});
   }catch(e){
     try{await client.query("ROLLBACK")}catch(_){}
     console.error("state transaction failed",e.code||"unknown");
