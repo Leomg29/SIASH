@@ -43,6 +43,10 @@ test("PostgreSQL isolado: censo exclusivamente manual, legado preservado e admis
   assert.equal(login.status,401,"old password must be rejected after change");
   login=await post("/api/login",{username:"legacy-nurse",password:"NovaSenha!123"});
   assert.equal(login.status,200,"new password must authenticate");
+  assert.equal((await get()).status,401,"unsigned credential version must not authenticate");
+  auth=loginBody.token;
+  assert.equal((await get()).status,401,"old session must expire after password change");
+  auth=(await login.json()).token;
   const auditRows=await db.query("SELECT action,details FROM siash_cloud_audit WHERE username=$1",["legacy-nurse"]);
   assert.ok(auditRows.rows.some(x=>x.action.includes("Senha alterada")));
   assert.equal(JSON.stringify(auditRows.rows).includes("NovaSenha!123"),false,"audit must not expose passwords");

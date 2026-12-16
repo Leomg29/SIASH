@@ -318,9 +318,36 @@ async function cloudConflictRead(){
  }finally{clearTimeout(timer);}
 }
 async function cloudHealth(){if(!SIASH_CLOUD.enabled)return {ok:false,local:true};try{return await cloudJson("/api/health")}catch(e){return {ok:false,error:e.message}}}
+function requestPrivatePassword(title){
+ return new Promise(resolve=>{
+  const modal=document.createElement("dialog");
+  modal.innerHTML='<form><h3></h3><label>Nova senha<input type="password" autocomplete="new-password" required maxlength="128"></label><label>Confirme a senha<input type="password" autocomplete="new-password" required maxlength="128"></label><p role="alert"></p><button type="submit">Confirmar</button> <button type="button">Cancelar</button></form>';
+  modal.querySelector("h3").textContent=title;
+  const [first,second]=modal.querySelectorAll("input");
+  function finish(value){modal.close();modal.remove();resolve(value)}
+  modal.oncancel=e=>{e.preventDefault();finish(null)};
+  modal.querySelector('button[type="button"]').onclick=()=>finish(null);
+  modal.querySelector("form").onsubmit=e=>{
+   e.preventDefault();
+   const msg=modal.querySelector("p");
+   if(!validStrongPassword(first.value))return msg.textContent="Use de 10 a 128 caracteres e pelo menos um especial (!@#$%^&*._-).";
+   if(first.value!==second.value)return msg.textContent="As senhas não coincidem.";
+   finish(first.value);
+  };
+  document.body.append(modal);modal.showModal();first.focus();
+ });
+}
 async function cloudAuthenticate(username,password,bootstrap=false){
  if(!SIASH_CLOUD.enabled)throw new Error("Abra a SIASH pelo endereço Cloud (http/https), não pelo arquivo index.html.");
  const data=await cloudJson(bootstrap?"/api/bootstrap":"/api/login",{method:"POST",body:JSON.stringify({username,password})});
+ if(data.resetRequired){
+  const next=await requestPrivatePassword("Escolha sua senha pessoal");
+  if(!next)throw new Error("Troca de senha cancelada.");
+  const response=await fetch("/api/change-password",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+data.token},body:JSON.stringify({currentPassword:password,newPassword:next,confirmPassword:next})});
+  const result=await response.json();
+  if(!response.ok||!result.token)throw new Error(result.error||"Entre novamente.");
+  data.token=result.token;
+ }
  SIASH_CLOUD.token=data.token;sessionStorage.setItem("siash_cloud_token",data.token);return data;
 }
 function cloudPayload(){return {state:S,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()}}
@@ -2083,7 +2110,7 @@ async function loadAdminUsers(){
  adminUsersLoading=true;
  try{
   const users=await cloudJson("/api/users");
-  const count=$("admin-operational-count");if(count)count.textContent=users.filter(u=>u.role==="operational").length;
+  const count=$("admin-operational-count");if(count)count.textContent=users.filter(u=>u.role!=="owner"&&u.enabled!==false).length;
   const list=$("admin-user-list");
   if(list){
    list.replaceChildren();
@@ -2096,6 +2123,29 @@ async function loadAdminUsers(){
     }
     const action=document.createElement("td");
     if(u.role!=="owner"){
+     if(!u.enabled)tr.firstChild.textContent+=" (suspenso)";
+     if(u.reset_required)tr.firstChild.textContent+=" (troca de senha pendente)";
+     for(const operation of [u.enabled?"disable":"enable","reset"]){
+      const control=document.createElement("button");
+      control.type="button";control.className="secondary compact-btn";
+      control.textContent={disable:"Suspender acesso",enable:"Reativar acesso",reset:"Redefinir senha"}[operation];
+      control.onclick=async()=>{
+       if(!isOwner())return;
+       const payload={action:operation};
+       if(operation==="reset"){
+        payload.password=await requestPrivatePassword("Senha temporária para "+u.username);
+        if(!payload.password)return;
+       }else if(!confirm(control.textContent+" de "+u.username+"?"))return;
+       if(!isOwner())return;
+       control.disabled=true;
+       try{
+        await cloudJson("/api/users/"+encodeURIComponent(u.username)+"/access",{method:"PATCH",body:JSON.stringify(payload)});
+        $("admin-user-feedback").textContent=operation==="reset"?"Senha temporária definida. A troca será obrigatória no próximo login.":"Acesso atualizado.";
+        await loadAdminUsers();
+       }catch(e){$("admin-user-feedback").textContent="Alteração não confirmada. "+e.message;control.disabled=false}
+      };
+      action.append(control);
+     }
      const button=document.createElement("button");button.type="button";button.className="secondary compact-btn";
      const next=u.role==="clinical_supervisor"?"operational":"clinical_supervisor";
      button.textContent=next==="clinical_supervisor"?"Promover a Supervisor Clínico":"Revogar supervisão";
@@ -2165,7 +2215,7 @@ $("change-password-form")?.addEventListener("submit",async e=>{
  if(!validStrongPassword(newPassword))return feedback.textContent="Nova senha: mínimo 10 caracteres e um especial (!@#$%^&*._-).";
  if(newPassword!==confirmPassword)return feedback.textContent="A confirmação não coincide.";
  const form=e.currentTarget;const btn=form.querySelector('button[type="submit"]');btn.disabled=true;
- try{await cloudJson("/api/change-password",{method:"POST",body:JSON.stringify({currentPassword,newPassword,confirmPassword})});form.reset();feedback.textContent="Senha alterada com sucesso.";}
+ try{const session=SESSION;const changed=await cloudJson("/api/change-password",{method:"POST",body:JSON.stringify({currentPassword,newPassword,confirmPassword})});if(session!==SESSION)return;if(changed.token){SIASH_CLOUD.token=changed.token;sessionStorage.setItem("siash_cloud_token",changed.token)}form.reset();feedback.textContent="Senha alterada com sucesso.";}
  catch(err){feedback.textContent="Não foi possível alterar a senha: "+err.message;}
  finally{btn.disabled=false}
 });

@@ -35,12 +35,16 @@ CREATE TABLE IF NOT EXISTS siash_shift_decisions (
 );
 CREATE OR REPLACE FUNCTION siash_shift_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'Immutable shift recovery audit'; END $$;
-DO $$ DECLARE t text; BEGIN
+DO $$ DECLARE t text; api_role text; BEGIN
  FOREACH t IN ARRAY ARRAY['siash_shift_requests','siash_shift_decisions','siash_shift_revocations'] LOOP
   IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=t::regclass AND tgname='shift_no_change') THEN
    EXECUTE format('CREATE TRIGGER shift_no_change BEFORE UPDATE OR DELETE OR TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION siash_shift_immutable()',t);
   END IF;
   EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
   EXECUTE format('REVOKE ALL ON %I FROM PUBLIC',t);
+  -- Hosted databases can grant privileges directly to API roles by default.
+  FOR api_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated') LOOP
+   EXECUTE format('REVOKE ALL ON TABLE %I FROM %I',t,api_role);
+  END LOOP;
  END LOOP;
 END $$;

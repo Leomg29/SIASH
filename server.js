@@ -37,6 +37,9 @@ async function initDb(){
       role TEXT NOT NULL CHECK(role IN ('owner','operational','clinical_supervisor')),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE siash_users ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS reset_required BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS siash_state(
       id INTEGER PRIMARY KEY CHECK(id=1),
       payload JSONB NOT NULL,
@@ -204,13 +207,21 @@ async function initDb(){
 }
 const STRONG_PASSWORD=/[!@#$%^&*._-]/;
 function validNewPassword(password){return typeof password==="string"&&password.length>=10&&password.length<=128&&STRONG_PASSWORD.test(password)}
+// Legacy states without settings acquire only the same defaults as blankState().
+const DEFAULT_UNIT={unit:"UTI Neonatal",beds:10,intensive:8,intermediate:2,target:85,hospital:"Fundação Hospitalar Dr. Moisés Magalhães Freire",aiProvider:"auto"};
+function structuralChange(previous,next){
+ const old=previous?.state?.settings;
+ const current=next?.state?.settings;
+ if(!isDeepStrictEqual(old,current)&&!(old==null&&isDeepStrictEqual(current,DEFAULT_UNIT)))return true;
+ return ["docAccess","ownerUser","ownerHash","audit"].some(k=>!isDeepStrictEqual(previous?.security?.[k]??null,next?.security?.[k]??null));
+}
 const CLINICAL_DECISION_ROLES=new Set(["owner","clinical_supervisor"]);
 async function databaseRole(username,client=pool){
- const q=await client.query("SELECT role FROM siash_users WHERE username=$1",[username]);
- return q.rows[0]?.role||null;
+ const q=await client.query("SELECT role,password_hash,enabled,session_version,reset_required FROM siash_users WHERE username=$1",[username]);
+ return q.rows[0]||null;
 }
 function canDecideClinical(role){return CLINICAL_DECISION_ROLES.has(role)}
-function tokenFor(user){ return jwt.sign({u:user.username,r:user.role,jti:crypto.randomUUID(),cv:shiftRecovery.credential(user.password_hash)}, JWT_SECRET,{expiresIn:"12h"}); }
+function tokenFor(user){ return jwt.sign({u:user.username,r:user.role,sv:user.session_version??0,jti:crypto.randomUUID(),cv:shiftRecovery.credential(user.password_hash)}, JWT_SECRET,{expiresIn:"12h"}); }
 async function auth(req,res,next){
   const h=req.headers.authorization||"";
   const token=h.startsWith("Bearer ")?h.slice(7):"";
@@ -220,7 +231,14 @@ async function auth(req,res,next){
   try{
     const role=await databaseRole(identity.u);
     if(!role)return res.status(401).json({error:"Conta não encontrada."});
-    req.user={...identity,r:role};next();
+    if(!role.enabled||!identity.jti||identity.cv!==shiftRecovery.credential(role.password_hash)||
+       (identity.sv??0)!==role.session_version||
+       (await pool.query("SELECT 1 FROM siash_shift_revocations WHERE session_id=$1",[identity.jti])).rowCount)
+      return res.status(401).json({error:"SESSION_REVOKED"});
+    if(role.reset_required&&req.path!=="/api/change-password")return res.status(403).json({error:"PASSWORD_CHANGE_REQUIRED"});
+    req.user={...identity,r:role.role};
+    req.refreshPasswordToken=hash=>tokenFor({username:identity.u,role:role.role,password_hash:hash,session_version:role.session_version});
+    next();
   }catch(e){next(e)}
 }
 async function audit(username,action,details=null){
@@ -239,8 +257,18 @@ app.post("/api/bootstrap", async(req,res)=>{
   const password=String(req.body.password||"");
   if(!username || !validNewPassword(password)) return res.status(400).json({error:"Usuário e senha de 10 a 128 caracteres com pelo menos um especial (!@#$%^&*._-) são obrigatórios."});
   const hash=await bcrypt.hash(password,12);
-  await pool.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'owner')",[username,hash]);
-  await audit(username,"Administrador Proprietário Cloud criado.");
+  const client=await pool.connect();
+  try{
+    await client.query("BEGIN");
+    await client.query("LOCK TABLE siash_users IN SHARE ROW EXCLUSIVE MODE");
+    if((await client.query("SELECT 1 FROM siash_users LIMIT 1")).rowCount){
+      await client.query("ROLLBACK");return res.status(409).json({error:"Administrador já configurado."});
+    }
+    await client.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'owner')",[username,hash]);
+    await client.query("INSERT INTO siash_cloud_audit(username,action) VALUES($1,$2)",[username,"Administrador Proprietário Cloud criado."]);
+    await client.query("COMMIT");
+  }catch(e){await client.query("ROLLBACK").catch(()=>{});return res.status(503).json({error:"BOOTSTRAP_UNAVAILABLE"})}
+  finally{client.release()}
   const user={username,role:"owner",password_hash:hash};
   res.json({token:tokenFor(user),role:"owner",user:username});
 });
@@ -256,19 +284,19 @@ app.post("/api/change-password",auth,async(req,res)=>{
   const q=await client.query("SELECT password_hash FROM siash_users WHERE username=$1 FOR UPDATE",[req.user.u]);
   if(!q.rows.length||!(await bcrypt.compare(current,q.rows[0].password_hash))){await client.query("ROLLBACK");return res.status(403).json({error:"Senha atual incorreta."});}
   const hash=await bcrypt.hash(next,12);
-  await client.query("UPDATE siash_users SET password_hash=$1 WHERE username=$2",[hash,req.user.u]);
+  await client.query("UPDATE siash_users SET password_hash=$1,reset_required=FALSE WHERE username=$2",[hash,req.user.u]);
   await client.query("INSERT INTO siash_cloud_audit(username,action) VALUES($1,$2)",[req.user.u,"Senha alterada pelo próprio usuário."]);
   await client.query("COMMIT");
-  res.json({ok:true});
+  res.json({ok:true,token:req.refreshPasswordToken?.(hash)});
  }catch(e){try{await client.query("ROLLBACK")}catch(_){}throw e}finally{client.release()}
 });
 app.post("/api/login", async(req,res)=>{
   const username=String(req.body.username||"").trim(), password=String(req.body.password||"");
-  const q=await pool.query("SELECT username,password_hash,role FROM siash_users WHERE username=$1",[username]);
+  const q=await pool.query("SELECT username,password_hash,role,session_version,reset_required FROM siash_users WHERE username=$1 AND enabled",[username]);
   if(!q.rows.length || !(await bcrypt.compare(password,q.rows[0].password_hash)))
     return res.status(401).json({error:"Usuário ou senha inválidos."});
   const u=q.rows[0]; await audit(username,"Login Cloud.");
-  res.json({token:tokenFor(u),role:u.role,user:u.username});
+  res.json({token:tokenFor(u),role:u.role,user:u.username,resetRequired:u.reset_required});
 });
 
 async function migrateLegacyPending(){
@@ -458,6 +486,9 @@ app.put("/api/state",auth,async(req,res)=>{
     if(!cur.rows.length){await client.query("ROLLBACK");return res.status(409).json({error:"Estado central não encontrado. Recarregue os dados.",conflict:true});}
     const current=Number(cur.rows[0].revision);
     if(current!==base){await client.query("ROLLBACK");return res.status(409).json({error:"Outro profissional salvou alterações antes de você. Seus dados locais foram preservados; não atualize a página antes de exportar ou conferir seus lançamentos.",conflict:true,current_revision:current});}
+    if(req.user.r!=="owner"&&structuralChange(cur.rows[0].payload,payload)){
+      await client.query("ROLLBACK");return res.status(403).json({error:"OWNER_REQUIRED"});
+    }
     let historyReason=req.body?.reason||"Antes de atualização do estado";
     const legacyDailyRecovery=req.body?.recovery==="legacy-daily";
     if(legacyDailyRecovery){
@@ -592,6 +623,7 @@ app.put("/api/state/init",auth,async(req,res)=>{
   const payload=req.body?.payload;
   if(!payload||typeof payload!=="object"||Array.isArray(payload))
     return res.status(400).json({error:"Estado inválido."});
+  if(req.user.r!=="owner"&&structuralChange({},payload))return res.status(403).json({error:"OWNER_REQUIRED"});
   // Inicialização atômica: dois usuários não podem criar simultaneamente o estado central.
   const created=await pool.query(
     "INSERT INTO siash_state(id,payload,updated_by) VALUES(1,$1,$2) ON CONFLICT (id) DO NOTHING RETURNING revision",
@@ -2169,7 +2201,7 @@ app.get("/api/admin/audit",auth,async(req,res)=>{
 });
 app.get("/api/users",auth,async(req,res)=>{
   if(req.user.r!=="owner")return res.status(403).json({error:"Somente Administrador Proprietário."});
-  const q=await pool.query("SELECT username,role,created_at FROM siash_users ORDER BY username");res.json(q.rows);
+  const q=await pool.query("SELECT username,role,created_at,enabled,reset_required FROM siash_users ORDER BY username");res.json(q.rows);
 });
 app.post("/api/users",auth,async(req,res)=>{
   if(req.user.r!=="owner")return res.status(403).json({error:"Somente Administrador Proprietário."});
@@ -2180,13 +2212,44 @@ app.post("/api/users",auth,async(req,res)=>{
     return res.status(400).json({error:"Login: 3 a 64 caracteres (letras, números, ponto, hífen ou sublinhado). Senha: 10 a 128 caracteres com pelo menos um especial (!@#$%^&*._-)."});
   const hash=await bcrypt.hash(password,12);
   try{
-    await pool.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,$3)",[username,hash,role]);
-  }catch(e){if(e.code==="23505")return res.status(409).json({error:"Este login já existe. Nenhuma senha foi alterada."});throw e}
-  await audit(req.user.u,"Usuário Cloud criado.",{username,role});
+    const created=await pool.query(`WITH new_user AS (
+      INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,$3)
+      ON CONFLICT (username) DO NOTHING RETURNING username,role
+    )
+    INSERT INTO siash_cloud_audit(username,action,details)
+    SELECT $4,'Usuário Cloud criado.',json_build_object('username',username,'role',role)
+    FROM new_user`,[username,hash,role,req.user.u]);
+    if(created.rowCount===0)return res.status(409).json({error:"Este login já existe. Nenhuma senha foi alterada."});
+  }catch(e){return res.status(503).json({error:"USER_CREATION_UNAVAILABLE"})}
   res.status(201).json({ok:true,username,role});
 });
 
 
+app.patch("/api/users/:username/access",auth,async(req,res)=>{
+ if(req.user.r!=="owner")return res.status(403).json({error:"OWNER_REQUIRED"});
+ const username=req.params.username,action=req.body?.action;
+ if(!["enable","disable","reset"].includes(action))return res.status(400).json({error:"INVALID_ACTION"});
+ if(action==="reset"&&!validNewPassword(req.body.password))return res.status(400).json({error:"Senha temporária inválida."});
+ const db=await pool.connect();
+ try{
+  await db.query("BEGIN");
+  const {rows:[target]}=await db.query("SELECT role,enabled,password_hash FROM siash_users WHERE username=$1 FOR UPDATE",[username]);
+  if(!target||target.role==="owner"){
+   await db.query("ROLLBACK");return res.status(target?403:404).json({error:target?"OWNER_ROLE_IMMUTABLE":"USER_NOT_FOUND"});
+  }
+  if(action==="reset"){
+   if(await bcrypt.compare(req.body.password,target.password_hash)){
+    await db.query("ROLLBACK");return res.status(400).json({error:"Escolha outra senha temporária."});
+   }
+   await db.query("UPDATE siash_users SET password_hash=$2,reset_required=TRUE,session_version=session_version+1 WHERE username=$1",[username,await bcrypt.hash(req.body.password,12)]);
+  }else{
+   await db.query("UPDATE siash_users SET enabled=$2,session_version=session_version+1 WHERE username=$1 AND enabled<>$2",[username,action==="enable"]);
+  }
+  await db.query("INSERT INTO siash_cloud_audit(username,action,details) VALUES($1,$2,$3)",[req.user.u,"Acesso de usuário.",{username,action,previouslyEnabled:target.enabled}]);
+  await db.query("COMMIT");res.json({ok:true});
+ }catch(e){await db.query("ROLLBACK").catch(()=>{});res.status(503).json({error:"ACCESS_UPDATE_UNAVAILABLE"})}
+ finally{db.release()}
+});
 app.patch("/api/users/:username/role",auth,async(req,res)=>{
  if(req.user.r!=="owner")return res.status(403).json({error:"OWNER_REQUIRED"});
  const username=req.params.username,role=req.body?.role;
@@ -2265,7 +2328,7 @@ app.post("/api/census/late-requests/:protocol/decision",auth,async(req,res)=>{
   if(!record.rows.length)return {error:"LATE_CENSUS_NOT_FOUND",http:404};
   const request=record.rows[0];
   if(request.requester===req.user.u)return {error:"SELF_APPROVAL_FORBIDDEN",http:403};
-  const supervisorRole=await client.query("SELECT role FROM siash_users WHERE username=$1 FOR SHARE",[req.user.u]);
+  const supervisorRole=await client.query("SELECT role FROM siash_users WHERE username=$1 AND enabled FOR SHARE",[req.user.u]);
   if(!canDecideClinical(supervisorRole.rows[0]?.role))return {error:"SUPERVISOR_PERMISSION_REQUIRED",http:403};
   const events=await client.query("SELECT event_type FROM siash_census_late_events WHERE protocol=$1 ORDER BY id DESC LIMIT 1",[protocol]);
   const status=events.rows[0]?.event_type;

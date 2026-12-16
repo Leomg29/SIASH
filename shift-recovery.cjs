@@ -100,8 +100,8 @@ module.exports=function recovery(secret){
     db=await pool.connect();
     await db.query("BEGIN");
     const u=req.user.u;
-    const {rows:[account]}=await db.query("SELECT role,password_hash FROM siash_users WHERE username=$1 FOR SHARE",[u]);
-    check(account&&req.user.cv===credential(account.password_hash)&&req.user.exp*1000>Date.now(),"SESSION_REVOKED",401);
+    const {rows:[account]}=await db.query("SELECT role,password_hash,session_version FROM siash_users WHERE username=$1 AND enabled FOR SHARE",[u]);
+    check(account&&(req.user.sv??0)===account.session_version&&req.user.cv===credential(account.password_hash)&&req.user.exp*1000>Date.now(),"SESSION_REVOKED",401);
     check(uuid(req.user.jti),"SESSION_REVOKED",401);
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["shift-session-"+req.user.jti]);
     const revoked=await db.query("SELECT 1 FROM siash_shift_revocations WHERE session_id=$1",[req.user.jti]);
