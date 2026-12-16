@@ -74,6 +74,7 @@ test("clinical supervisor PostgreSQL: owner grant/revoke, decision, SoD, audit a
     assert.equal((await request("GET","/api/users",token)).status,403);
     assert.equal((await request("POST","/api/users",token,{username:username+"_extra",password})).status,403);
     assert.equal((await request("PATCH","/api/users/"+username+"/role",token,{role:"operational"})).status,403);
+    assert.equal((await request("POST","/api/ai/diagnostic/fallback",token,{})).status,403);
    }
    for(const [index,token] of team.entries()){
     const protocol=await create(date(240+index),token);

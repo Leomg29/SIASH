@@ -1993,6 +1993,7 @@ async function runAIRevision(prompt,requested,options={}){
 app.get("/api/ai/status",auth,(req,res)=>res.json({configured:!!(GEMINI_API_KEY||cloudflareConfigured()||openaiClient),webResearch:{tavilyConfigured:!!TAVILY_API_KEY},defaultProvider:AI_DEFAULT_PROVIDER,providers:availableAIProviders(),privacyNotice:"Não envie dados identificáveis de pacientes aos provedores externos de IA. Toda proposta e referência deve ser conferida pelo profissional antes da publicação."}));
 
 app.post("/api/ai/diagnostic/fallback",auth,async(req,res)=>{
+  if(req.user.r!=="owner")return res.status(403).json({error:"OWNER_REQUIRED"});
   const startedAt=Date.now();
   try{
     console.log("[SIASH AI TEST] diagnóstico iniciado | cenário=gemini_simulado_indisponível | esperado=cloudflare");
