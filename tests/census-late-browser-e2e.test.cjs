@@ -205,6 +205,8 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
   assert.equal(admissions.filter(event=>new Date(event.recordedAt)<midnight).length,7);
   const internalTransfer={id:"synthetic-internal-transfer",type:"Transferência interna",origin:1,target:10,
    rn:admissions[0].rn,recordedAt:new Date(midnight.getTime()+7200000).toISOString()};
+  initial.picc=[{when:"28/02/2024 10:00",status:"Ativo",bed:"1",vein:"Basílica"}];
+  initial.pipa=[{month:"2024-02",city:"Ibiaí",qty:2,note:"Sintético",updated:"2024"}];
   initial.movements=[...admissions,internalTransfer];
   initial.beds=initial.beds.map((bed,i)=>{
    const occupant=i===9?admissions[0]:i>0?admissions[i]:null;
@@ -340,6 +342,235 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
     const recovered=(await db.query(stateQuery)).rows[0].payload.state.daily;
     assert.equal(recovered.find(row=>row.date===ownDate).internados,2);
     assert.equal(recovered.find(row=>row.date===secondDate).internados,3);
+    // Actual backend handoff while the original author is offline.
+    const crypto=require("node:crypto"),shiftA=crypto.randomUUID(),shiftB=crypto.randomUUID();
+    const read=async()=> (await db.query(stateQuery)).rows[0];
+    const put=async(row,state,actor)=>fetch(url+"/api/state",{method:"PUT",headers:authorize(await authenticate(actor)),body:JSON.stringify({payload:{...row.payload,state},base_revision:Number(row.revision)})});
+    let row=await read();
+    const initial={...row.payload.state,shiftId:shiftA,shiftClosed:false};
+    assert.equal((await put(row,initial,users[0])).status,200);
+    await tab.reload({waitUntil:"domcontentloaded"});
+    await login(users[0]);
+    await tab.waitForFunction(id=>S.shiftId===id,shiftA);
+    await context.setOffline(true);
+    await tab.waitForFunction(()=>!navigator.onLine);
+    const partial=await tab.evaluate(()=>{
+     const untouched=structuredClone(S);
+     for(const text of ["Primeiro sintético","Segundo sintético"]){
+      const event={type:"Comunicação",text};
+      S.events.push(event);shiftAudit("event",event);
+     }
+     if(!preserveCloudDraft("offline"))throw Error("Versão parcial indisponível");
+     const copy=cloudPending().state;
+     S=untouched;
+     return copy;
+    });
+    await tab.waitForFunction(()=>Date.now()>Date.parse(cloudPending().updatedAt));
+    const original=await tab.evaluate(()=>{
+     const event={type:"Registro assistencial sintético offline",text:"Continuidade de plantão"};
+     S.events.push(event);shiftAudit("event",event);
+     SIASH_CLOUD.editGeneration++;
+     if(!preserveCloudDraft("offline"))throw Error("Rascunho não preservado");
+     SIASH_CLOUD.conflict=true;
+     return cloudPending().state;
+    });
+    row=await read();
+    const s=row.payload.state;
+    const closed={...s,shiftClosed:true,shiftHistory:[...(s.shiftHistory||[]),{shiftId:shiftA,startedAt:s.shiftStarted,closedAt:"Aguardando servidor",events:s.events||[],checklist:s.checklist||[],care:s.care||{}}]};
+    assert.equal((await put(row,closed,users[1])).status,200);
+    row=await read();
+    const opened={...row.payload.state,shiftId:shiftB,shiftClosed:false,shiftStarted:new Date().toISOString(),events:[]};
+    assert.equal((await put(row,opened,users[1])).status,200);
+    const afterHandoff=await read();
+    await context.setOffline(false);
+    await tab.waitForFunction(()=>navigator.onLine);
+    assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
+    assert.deepEqual(await read(),afterHandoff);
+    await context.close();context=null;
+    await launch();
+    await login(users[1]);
+    assert.equal(await tab.evaluate(()=>cloudPending()),null);
+    assert.equal(await tab.evaluate(()=>S.shiftId),shiftB);
+    await logout();
+    await login(users[0]);
+    await tab.locator("#cloud-review").click();
+    await tab.waitForFunction(()=>document.getElementById("cloud-conflict-message").textContent.includes("Conciliação de plantão bloqueada"));
+    assert.equal(await tab.locator("#cloud-conflict-confirm").isEnabled(),false);
+    assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
+    assert.deepEqual(await read(),afterHandoff);
+    // Two authenticated sessions compete for the same revision. Exactly one closure wins.
+    const otherModules=state=>{
+     const {shiftId,shiftHistory,shiftClosed,shiftStarted,events,...rest}=state;
+     return rest;
+    };
+    let current=afterHandoff;
+    const ids=[shiftA,shiftB,crypto.randomUUID(),crypto.randomUUID()];
+    for(let i=1;i<3;i++){
+     const active=current.payload.state;
+     const snapshot={shiftId:active.shiftId,startedAt:active.shiftStarted,events:active.events,
+      checklist:active.checklist||[],care:active.care||{}};
+     const closing={...active,shiftClosed:true,shiftHistory:[...active.shiftHistory,snapshot]};
+     const results=await Promise.all([put(current,closing,users[i]),put(current,closing,users[i+1])]);
+     assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+     const conflict=await results.find(r=>r.status===409).json();
+     assert.equal(conflict.conflict,true);
+     const closedRow=await read();
+     assert.equal(Number(closedRow.revision),Number(current.revision)+1);
+     assert.equal(conflict.current_revision,Number(closedRow.revision));
+     assert.equal(closedRow.payload.state.shiftHistory.at(-1).recordedBy,users[i+results.findIndex(r=>r.status===200)]);
+     const opening={...closedRow.payload.state,shiftId:ids[i+1],shiftClosed:false,events:[],shiftStarted:new Date().toISOString()};
+     assert.equal((await put(closedRow,opening,users[i+1])).status,200);
+     current=await read();
+     assert.equal(current.payload.state.shiftId,ids[i+1]);
+     assert.deepEqual(current.payload.state.shiftHistory.slice(-i-1).map(h=>h.shiftId),ids.slice(0,i+1));
+     assert.deepEqual(otherModules(current.payload.state),otherModules(initial));
+     assert.deepEqual(current.payload.state.events,[]);
+     assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
+    }
+
+    // Lose a real committed response on shift D, then retry with the same base.
+    // The offline draft from A remains in the original author's browser.
+    const fourth=await browser.newPage();
+    try{
+     await fourth.goto(url,{waitUntil:"domcontentloaded"});
+     const headers=authorize(await authenticate(users[3]));
+     const state=structuredClone(current.payload.state);
+     const entry={text:"Confirmação sintética D"};
+     state.events.push(entry);
+     state.shiftEvents=[...(state.shiftEvents||[]),{...entry,shiftId:ids[3]}];
+     const body=JSON.stringify({payload:{...current.payload,state},base_revision:Number(current.revision)});
+     let committed;
+     await fourth.route("**/api/state?lost=1",async route=>{
+      const response=await route.fetch();
+      committed=response.status();
+      await route.abort("connectionreset");
+     });
+     const lost=await fourth.evaluate(async({headers,body})=>{
+      try{await fetch("/api/state?lost=1",{method:"PUT",headers,body});return false}
+      catch(error){return error.name==="TypeError"}
+     },{headers,body});
+     assert.equal(lost,true);
+     assert.equal(committed,200);
+     const confirmed=await read();
+     assert.equal(Number(confirmed.revision),Number(current.revision)+1);
+     assert.deepEqual(confirmed.payload.state.events,[entry]);
+     assert.equal(confirmed.payload.state.shiftEvents.at(-1).recordedBy,users[3]);
+     assert.equal((await put(current,state,users[3])).status,409);
+     assert.deepEqual(await read(),confirmed);
+     assert.deepEqual(confirmed.payload.state.shiftHistory,current.payload.state.shiftHistory);
+     for(const key of ["picc","pipa","daily","movements","beds"])
+      assert.deepEqual(confirmed.payload.state[key],initial[key]);
+     assert.deepEqual(await tab.evaluate(()=>cloudPending().state),original);
+    }finally{await fourth.close()}
+    const stable=await read();
+    const pendingState=()=>tab.evaluate(()=>cloudPending()?.state);
+    const submit=async item=>{
+     await item.locator("textarea").fill("Recuperação após indisponibilidade sintética");
+     const res=tab.waitForResponse(r=>r.url().endsWith("/api/shift-recoveries")&&r.request().method()==="POST");
+     await item.getByText("Solicitar recuperação tardia",{exact:true}).click();
+     const response=await res;
+     assert.equal(response.status(),201,await response.text());
+     return response.json();
+    };
+    const firstItem=tab.locator("#late-author article").first();
+    const backup=tab.locator("#late-author details");
+    await backup.locator("summary").click();
+    const passphrase="Teste-local-protegido";
+    for(const field of await backup.locator("input").all())await field.fill(passphrase);
+    const received=tab.waitForEvent("download");
+    await backup.locator("button").click();
+    const download=await received;
+    const envelope=JSON.parse(await fs.readFile(await download.path(),"utf8"));
+    const key=crypto.pbkdf2Sync(passphrase,Buffer.from(envelope.kdf.salt),envelope.kdf.iterations,32,"sha256");
+    const aes=crypto.createDecipheriv("aes-256-gcm",key,Buffer.from(envelope.iv));
+    const ciphertext=Buffer.from(envelope.ciphertext);
+    aes.setAuthTag(ciphertext.subarray(-16));
+    assert.deepEqual(JSON.parse(Buffer.concat([aes.update(ciphertext.subarray(0,-16)),aes.final()]).toString()).state,original);
+    await download.delete();
+    const submitted=await submit(firstItem);
+    assert.equal(submitted.shift_id,shiftA);
+    assert.equal(submitted.status,"pending");
+    assert.deepEqual(await pendingState(),original);
+    t.diagnostic("D01–D07 D15 D17 offline, encerramento, abertura, reconexão, reinício, autor, solicitação, isolamento e quatro plantões");
+    const manager=await browser.newPage();
+    async function openAs(p,user){
+     p.on("dialog",d=>d.accept());
+     await p.route("**/api/docs/**",r=>r.abort());
+     await p.goto(url,{waitUntil:"domcontentloaded"});
+     await p.fill("#login-user",user);await p.fill("#login-pass",password);
+     await p.click("#login-btn");await p.waitForSelector("#app-view:not(.hidden)");
+    }
+    await db.query("UPDATE siash_users SET role='clinical_supervisor' WHERE username=$1",[users[2]]);
+    await openAs(manager,users[2]);
+    await manager.click("#late-open");
+    const card=id=>manager.locator("#late-list article").filter({hasText:id});
+    const item=card(submitted.protocol);
+    await item.waitFor();
+    assert.ok((await item.innerText()).includes(submitted.digest));
+    assert.ok((await item.innerText()).includes(submitted.original.text));
+    await item.locator("textarea").fill("Conferência de registro sintético");
+    let decision;
+    await manager.route("**/shift-recoveries/*/decision",async route=>{
+     const response=await route.fetch();
+     decision=await response.json();
+     await route.abort("connectionreset");
+    },{times:1});
+    await item.getByText("Aprovar e efetivar",{exact:true}).click();
+    await item.getByText(/Sem confirmação/).waitFor();
+    assert.ok(decision.supplement_id);
+    assert.deepEqual(await pendingState(),original);
+    await manager.click("#late-refresh");
+    await card(submitted.protocol).getByText(/Aprovada e efetivada/).waitFor();
+    const saved=await db.query("SELECT * FROM siash_shift_decisions WHERE protocol=$1",[submitted.protocol]);
+    assert.equal(saved.rowCount,1);assert.equal(saved.rows[0].supplement_id,decision.supplement_id);
+    assert.equal(saved.rows[0].reviewer,users[2]);
+    t.diagnostic("D08 D09 D14 decisão persistida apesar de resposta interrompida");
+    await tab.click("#cloud-conflict-refresh");
+    const archive=p=>p.locator("#late-author button").filter({hasText:"Confirmar recuperação"});
+    await tab.locator("#late-author").getByText(/Aprovada e efetivada/).waitFor();
+    assert.ok((await tab.locator("#late-author").innerText()).includes(decision.supplement_id));
+    assert.equal(await archive(tab).count(),1,await tab.evaluate(()=>{
+     const p=cloudPending();return JSON.stringify(Object.keys(p.state).filter(k=>!cloudStatesEqual(p.state[k],p.baseState[k])));
+    }));
+    await tab.evaluate(()=>Object.defineProperty(navigator,"locks",{configurable:true,value:undefined})&&true);
+    await archive(tab).click();
+    await tab.locator("#late-author").getByText(/Web Locks indisponível/).waitFor();
+    assert.deepEqual(await pendingState(),original);
+    await tab.evaluate(()=>delete navigator.locks);
+    const twin=await context.newPage();
+    await openAs(twin,users[0]);
+    await twin.click("#cloud-review");await archive(twin).waitFor();
+    await Promise.all([archive(tab).click(),archive(twin).click()]);
+    await tab.waitForFunction(()=>cloudDraftEntries().length===1);
+    assert.deepEqual(await pendingState(),partial);
+    assert.deepEqual(await twin.evaluate(()=>cloudPending()?.state),partial);
+    await twin.close();
+    t.diagnostic("D10 D11 D16 D18 confirmação, Web Locks, duas abas e retenção da outra versão");
+    if(await tab.locator("#cloud-conflict-panel").isVisible())await tab.click("#cloud-conflict-close");
+    await tab.click("#cloud-review");
+    const partialRequest=await submit(firstItem);
+    await manager.click("#late-refresh");
+    const partialCard=card(partialRequest.protocol);
+    await partialCard.locator("textarea").fill("Aprovação parcial sintética");
+    await partialCard.getByText("Aprovar e efetivar",{exact:true}).click();
+    await partialCard.getByText(/Aprovada e efetivada/).waitFor();
+    await tab.click("#cloud-conflict-refresh");
+    await firstItem.getByText(/Aprovada e efetivada/).waitFor();
+    assert.equal(await archive(tab).count(),0);
+    assert.deepEqual(await pendingState(),partial);
+    const rejected=await submit(tab.locator("#late-author article").nth(1));
+    await manager.click("#late-refresh");
+    const rejectCard=card(rejected.protocol);
+    await rejectCard.locator("textarea").fill("Rejeição fundamentada sintética");
+    await rejectCard.getByText("Rejeitar",{exact:true}).click();
+    await rejectCard.getByText(/Rejeitada/).waitFor();
+    await tab.click("#cloud-conflict-refresh");
+    await tab.locator("#late-author h4").filter({hasText:"Rejeitada"}).waitFor();
+    assert.deepEqual(await pendingState(),partial);
+    assert.equal(await archive(tab).count(),0);
+    assert.deepEqual(await read(),stable);
+    t.diagnostic("D12 D13 E09 rejeição e aprovação parcial mantêm rascunho e estado central");
+    await manager.close();
    }finally{
     await context?.close();
     await fs.rm(profile,{recursive:true,force:true});

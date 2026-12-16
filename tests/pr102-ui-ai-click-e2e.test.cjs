@@ -79,10 +79,49 @@ test("PR102 Chromium UI: real AI update click, privacy, metadata, draft reconcil
   await page.locator("#cloud-conflict-close").click();
   assert.ok(await page.evaluate(()=>localStorage.getItem("siash_cloud_pending_v1")));
   confirmations=0;
-  await page.evaluate(()=>{localStorage.setItem("siash_cloud_pending_v1",JSON.stringify({user:SESSION.user,revision:1,state:{docs:[]}}));showCloudConflictPanel()});
-  await page.locator("#cloud-conflict-discard").click();
-  assert.equal(confirmations,2);
-  assert.equal(await page.evaluate(()=>localStorage.getItem("siash_cloud_pending_v1")),null);
+  const draftKey="siash_cloud_pending_v1";
+  const original={id:"pr102-review-draft",user:username,revision:1,updatedAt:new Date().toISOString(),state:{docs:[{id:code,title:"Proposta local PR102"}]}};
+  const raw=JSON.stringify(original);
+  await page.evaluate(async ({draftKey,raw})=>{
+   localStorage.setItem(draftKey,raw);
+   updateCloudReview();
+   await showCloudConflictPanel();
+  },{draftKey,raw});
+  const reviewPanel=page.locator("#cloud-conflict-panel");
+  const reviewButton=page.locator("#cloud-review");
+  const localDraft=page.locator("#cloud-conflict-local");
+  const draftVersions=page.locator("#cloud-conflict-versions");
+  const selectLegacyDraft=async()=>{
+   if(await draftVersions.isVisible())await draftVersions.selectOption(draftKey);
+  };
+  assert.equal(await reviewPanel.isVisible(),true);
+  await selectLegacyDraft();
+  assert.deepEqual(JSON.parse(await localDraft.textContent()),original.state);
+  await page.getByRole("button",{name:"Encerrar revisão e preservar rascunho"}).click();
+  assert.equal(await reviewPanel.isVisible(),false);
+  assert.equal(confirmations,0);
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),draftKey),raw);
+
+  const altered=await page.evaluate(()=>{
+   SESSION={...SESSION,user:"pr102_outro_usuario"};
+   updateCloudReview();
+   return preserveCloudDraft("tentativa de substituição");
+  });
+  assert.equal(altered,false);
+  assert.equal(await reviewButton.isVisible(),false);
+  await page.evaluate(async()=>{await showCloudConflictPanel()});
+  assert.equal(await localDraft.textContent(),"");
+  await page.evaluate(()=>discardCloudPendingDraft());
+  assert.equal(await reviewPanel.isVisible(),true);
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),draftKey),raw);
+
+  await page.locator("#cloud-conflict-close").click();
+  await page.evaluate(user=>{SESSION={...SESSION,user};updateCloudReview()},username);
+  await reviewButton.click();
+  assert.equal(await reviewPanel.isVisible(),true);
+  await selectLegacyDraft();
+  assert.deepEqual(JSON.parse(await localDraft.textContent()),original.state);
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),draftKey),raw);
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();child.kill("SIGTERM");await db.end();await new Promise(resolve=>fixture.close(resolve))}
 });

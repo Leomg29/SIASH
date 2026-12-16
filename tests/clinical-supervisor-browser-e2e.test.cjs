@@ -60,5 +60,18 @@ test("Chromium: owner grants supervisor, nurse requests, supervisor decides with
   const events=await db.query("SELECT event_type FROM siash_census_late_events WHERE protocol=$1 ORDER BY id",[p.rows[0].protocol]);
   assert.equal(events.rows.at(-1).event_type,"regularizacao_aprovada");
   assert.equal((await api("GET","/api/users",supervisorToken)).status,403);
+  ownerPage.on("dialog",d=>d.accept());
+  const row=ownerPage.locator("#admin-user-list tbody tr").filter({hasText:supervisor});
+  const action=name=>row.getByRole("button",{name,exact:true});
+  await action("Suspender acesso").click();
+  await action("Reativar acesso").waitFor();
+  assert.equal((await api("GET","/api/state",supervisorToken)).status,401);
+  await action("Reativar acesso").click();
+  await action("Suspender acesso").waitFor();
+  await action("Redefinir senha").click();
+  const modal=ownerPage.locator("dialog[open]");
+  for(const i of [0,1])await modal.locator('input[type=password]').nth(i).fill("Temporary!2026Test");
+  await modal.locator('button[type=submit]').click();
+  await row.filter({hasText:"troca de senha pendente"}).waitFor();
  }finally{await browser?.close();child.kill("SIGTERM");await db.end()}
 });

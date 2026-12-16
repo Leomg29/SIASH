@@ -59,7 +59,7 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
   return {state:rows[0].payload.state,revision:Number(rows[0].revision)};
  }
  const audits=async()=>Number((await db.query("SELECT count(*) FROM siash_state_history WHERE saved_by=$1 AND reason LIKE $2",[user,'%"legacy-daily-recovery"%'])).rows[0].count);
- const pending=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)),pendingKey);
+ const pending=()=>page.evaluate(()=>cloudPending());
  const confirm=()=>page.locator("#cloud-conflict-confirm");
  const status=()=>page.locator("#cloud-conflict-message");
  const refresh=()=>page.locator("#cloud-conflict-refresh").click();
@@ -71,6 +71,7 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
    S=structuredClone(state);
    cloudRestoreDraftBase(null);
    localStorage.setItem(key,JSON.stringify({user,state}));
+   cloudDraftSelection={session:SESSION,key};
    SIASH_CLOUD.conflict=true;
    return showCloudConflictPanel();
   },{state,user,key:pendingKey});
@@ -104,7 +105,11 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
    const oldRequest=page.evaluate(()=>showCloudConflictPanel());
    await captured;
    try{
-    await page.evaluate(date=>{S.daily.push({date,internados:3});save();},newDate);
+    await page.evaluate(async date=>{
+     S.daily.push({date,internados:3});
+     save();
+     if(!await SIASH_CLOUD.draftPendingWrite)throw Error("Não foi possível gravar o rascunho do cenário.");
+    },newDate);
     await draft((await pending()).state);
     await pick(oldDate);
     await pick(newDate);
@@ -177,6 +182,7 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
 
   await t.test("reinício antes e depois do commit preserva rascunho e auditoria",async()=>{
    const before=await central(),auditBefore=await audits(),date="2020-06-06";
+   const independent=await page.evaluate(()=>cloudDraftEntries().filter(entry=>entry.key.startsWith(SIASH_DRAFT_PREFIX)));
    await draft({...before.state,daily:[...before.state.daily,{date,internados:6}]});
    for(const phase of ["before","after"]){
     let intercepted;
@@ -226,7 +232,8 @@ test("Chromium/PostgreSQL: preservação parcial e corridas da recuperação leg
    await settled();
    assert.equal((await central()).revision,before.revision+1);
    assert.equal(await audits(),auditBefore+1);
-   assert.equal(await pending(),null);
+   assert.equal(await page.evaluate(key=>localStorage.getItem(key),pendingKey),null);
+   assert.deepEqual(await page.evaluate(entries=>entries.map(({key})=>localStorage.getItem(key)),independent),independent.map(({raw})=>raw));
   });
 
   await t.test("recuperação parcial preserva PICC/PIPA e demais dados por autor após reinício",async()=>{

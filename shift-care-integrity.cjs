@@ -1,12 +1,16 @@
 "use strict";
 const crypto=require("node:crypto");
 const arr=x=>Array.isArray(x)?x:[];
-const stable=x=>JSON.stringify(x);
+// JSONB may reorder object keys. Preserve types, array order and every audit field.
+const {isDeepStrictEqual:same}=require("node:util");
 const bad=(code,path)=>({ok:false,code,path});
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x);
-const same=(a,b)=>stable(a)===stable(b);
 function validateShiftMutation(previous,next){
  const old=previous?.state||{},cur=next?.state||{};
+ // UUIDs identify a single shift regardless of textual case, even on an empty opening.
+ const archived=uuid(cur.shiftId)&&arr(old.shiftHistory).some(h=>
+  uuid(h?.shiftId)&&h.shiftId.toLowerCase()===cur.shiftId.toLowerCase());
+ if(archived&&cur.shiftId!==old.shiftId)return bad("SHIFT_ID_REUSE_BLOCKED","shiftId");
  for(const key of ["shiftHistory","checklistHistory","careHistory","shiftEvents"]){
   if(old[key]!==undefined&&!Array.isArray(cur[key]))return bad("SHIFT_HISTORY_REMOVAL_BLOCKED",key);
   const before=arr(old[key]),after=arr(cur[key]);
@@ -15,7 +19,9 @@ function validateShiftMutation(previous,next){
   for(let i=before.length;i<after.length;i++){
    const x=after[i];if(!x||typeof x!=="object"||Array.isArray(x))return bad("SHIFT_EVENT_INVALID",key+"."+i);
    if(x.recordedBy||x.recordedAt||x.id||x.closedAt&&key!=="shiftHistory")return bad("SHIFT_PROVENANCE_CLIENT_FORBIDDEN",key+"."+i);
-   if(key!=="shiftHistory"&&x.shiftId!==cur.shiftId&&x.shiftId!=="legado")return bad("SHIFT_EVENT_SHIFT_MISMATCH",key+"."+i);
+   if(!uuid(cur.shiftId)||!uuid(x.shiftId))return bad("SHIFT_ID_UUID_REQUIRED",key+"."+i);
+   if(x.shiftId!==cur.shiftId)return bad("SHIFT_EVENT_SHIFT_MISMATCH",key+"."+i);
+   if(key!=="shiftHistory"&&(cur.shiftClosed||(old.shiftClosed&&cur.shiftId===old.shiftId)||archived))return bad("SHIFT_CLOSED_IMMUTABLE",key+"."+i);
    if(key==="careHistory"&&(!/^(?:[1-9]|10)$/.test(String(x.bed))||!x.episodeRn))return bad("CARE_BED_EPISODE_REQUIRED",key+"."+i);
   }
  }
@@ -26,8 +32,10 @@ function validateShiftMutation(previous,next){
   if(old.shiftClosed||!cur.shiftClosed||c.shiftId!==expected||!same(c.events,arr(old.events))||!same(c.checklist,arr(old.checklist))||!same(c.care||{},old.care||{}))
    return bad("SHIFT_CLOSURE_SNAPSHOT_INVALID","shiftHistory");
  }
+ if(closures.length&&(!same(oldEvents,newEvents)||!same(old.checklist,cur.checklist)||!same(old.care,cur.care)))
+  return bad("SHIFT_CLOSURE_SNAPSHOT_INVALID","shiftHistory");
  if(!old.shiftClosed&&cur.shiftClosed&&!closures.length)return bad("SHIFT_CLOSURE_REQUIRED","shiftHistory");
- const closed=closures.find(x=>x.shiftId===old.shiftId)||(old.shiftClosed?arr(old.shiftHistory).find(x=>x.shiftId===old.shiftId):null);
+ const closed=closures.find(x=>x?.shiftId===old.shiftId)||(old.shiftClosed?arr(old.shiftHistory).find(x=>x?.shiftId===old.shiftId):null);
  if(old.shiftId&&cur.shiftId!==old.shiftId){
   if(!closed||!Array.isArray(closed.events)||!Array.isArray(closed.checklist)||!same(closed.events,oldEvents)||!same(closed.checklist,arr(old.checklist)))return bad("SHIFT_CLOSURE_REQUIRED","shiftId");
   if(!uuid(cur.shiftId))return bad("SHIFT_ID_UUID_REQUIRED","shiftId");
@@ -36,7 +44,7 @@ function validateShiftMutation(previous,next){
   if(!closed||!same(closed.events,oldEvents)||!same(closed.checklist,arr(old.checklist)))return bad("SHIFT_CLOSURE_REQUIRED","shiftHistory");
  }
  if(old.shiftClosed&&cur.shiftId===old.shiftId){
-  if(!cur.shiftClosed||!same(oldEvents,newEvents)||!same(old.checklist,cur.checklist)||!same(old.care,cur.care))return bad("SHIFT_CLOSED_IMMUTABLE","shiftId");
+  if(cur.shiftClosed!==true||!same(old.shiftStarted,cur.shiftStarted)||!same(oldEvents,newEvents)||!same(old.checklist,cur.checklist)||!same(old.care,cur.care))return bad("SHIFT_CLOSED_IMMUTABLE","shiftId");
  }
  if(!same(oldEvents,newEvents)){
   const removing=oldEvents.some(e=>!newEvents.some(n=>same(n,e)));

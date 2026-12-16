@@ -61,7 +61,7 @@
     <div class="clock-box"><strong id="clock-date">--/--/----</strong><span id="clock-time">--:--:--</span><small id="shift-label">Turno</small></div>
     <button id="change-password-open" type="button" class="secondary">Alterar minha senha</button><div class="status-pill">Sistema operacional</div>
   </div>
-<span id="cloud-status" role="status" aria-live="polite" class="cloud-status">Cloud: aguardando login</span><span id="cloud-review-message" role="status" hidden></span><button id="cloud-review" type="button" hidden>Revisar sincronização</button></header>
+<span id="cloud-status" role="status" aria-live="polite" class="cloud-status">Cloud: aguardando login</span><span id="cloud-review-message" role="status" hidden></span><button id="cloud-review" type="button" hidden>Revisar sincronização</button><button type="button" id="late-open">Recuperações tardias</button></header>
 
 <section id="change-password-panel" class="panel hidden" aria-label="Alterar minha senha">
  <h3>Alterar minha senha</h3>
@@ -592,7 +592,7 @@
   <div class="cards">
     <article class="metric-card"><span>Administrador proprietário</span><strong id="admin-owner-name">—</strong><small>controle estrutural exclusivo</small></article>
     <article class="metric-card"><span>Perfil atual</span><strong>Proprietário</strong><small>nível máximo de permissão</small></article>
-    <article class="metric-card"><span>Usuários operacionais</span><strong id="admin-operational-count">—</strong><small>contas na nuvem</small></article>
+    <article class="metric-card"><span>Equipe ativa</span><strong id="admin-operational-count">—</strong><small>Supervisores e operacionais</small></article>
     <article class="metric-card"><span>Auditoria administrativa</span><strong id="admin-audit-count">0</strong><small>eventos registrados</small></article>
   </div>
   <div class="grid-2">
@@ -670,21 +670,32 @@
 <section id="cloud-conflict-panel" role="dialog" aria-modal="true" aria-labelledby="cloud-conflict-title" hidden style="position:fixed;inset:4%;z-index:9999;background:var(--card,#fff);color:var(--text,#222);border:3px solid #9b3c21;border-radius:12px;padding:18px;overflow:auto;box-shadow:0 0 0 100vmax rgba(0,0,0,.6)">
  <h2 id="cloud-conflict-title">Conflito de sincronização — revisão necessária</h2>
  <p id="cloud-conflict-message" role="alert">Outro plantonista salvou uma versão diferente. Seus lançamentos permanecem neste navegador.</p>
+ <section id="late-author" aria-live="polite"></section>
+ <select id="cloud-conflict-versions" aria-label="Versão do rascunho local" hidden></select>
+ <details id="cloud-technical"><summary>Auditoria avançada · comparar JSON</summary>
  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px">
   <div><h3>Rascunho local — não enviado</h3><pre id="cloud-conflict-local" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow:auto"></pre></div>
   <div><h3>Versão atual do servidor</h3><pre id="cloud-conflict-remote" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow:auto"></pre></div>
  </div>
+ </details>
  <p>Por segurança, o sistema não substitui automaticamente dados de leitos, PICC ou censo. Concilie as divergências com a coordenação antes de liberar o envio.</p>
  <div id="cloud-conflict-resolutions" aria-live="polite"></div>
- <p>Para rascunhos antigos, exporte uma cópia antes de descartar. O descarte exige duas confirmações e não grava no servidor.</p>
+ <p>Encerrar a revisão mantém o rascunho neste navegador. O autor pode reabrir a revisão e exportar o JSON. A confirmação exige nova consulta ao servidor.</p>
  <button id="cloud-conflict-export" type="button">Exportar cópia do rascunho (JSON)</button>
- <button id="cloud-conflict-discard" type="button">Descartar rascunho local (dupla confirmação)</button>
+ <button id="cloud-conflict-discard" type="button">Encerrar revisão e preservar rascunho</button>
  <button id="cloud-conflict-confirm" type="button" disabled>Confirmar conciliação e salvar</button>
  <button id="cloud-conflict-refresh" type="button">Consultar versão atual do servidor</button>
  <button id="cloud-conflict-close" type="button">Manter rascunho e fechar</button>
 </section>
+<dialog id="late-panel" aria-labelledby="late-title" style="width:min(92vw,800px);max-height:85vh;overflow:auto;border:1px solid #9183ae;border-radius:14px;color:inherit">
+ <form method="dialog"><button style="float:right">Fechar</button></form>
+ <h2 id="late-title">Recuperações assistenciais tardias</h2>
+ <button id="late-refresh" type="button">Atualizar solicitações</button>
+ <section id="late-list" aria-live="polite"></section>
+</dialog>
 <script src="jszip.min.js"></script>
 <script src="app.js"></script>
+<script src="shift-recovery-ui.js"></script>
 <script src="indicator-charts.js"></script>
 </body>
 </html>

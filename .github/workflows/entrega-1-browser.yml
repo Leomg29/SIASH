@@ -100,7 +100,7 @@ jobs:
               done
             done
             printf '# files %s\n# tests %s\n# pass %s\n# fail %s\n# skipped %s\n' "$count" "$tests" "$pass" "$fail" "$skipped"
-            [ "$count" -eq 54 ] && [ "$fail" -eq 0 ] && [ "$skipped" -eq 0 ] && [ "$code" -eq 0 ]
+            [ "$count" -eq 55 ] && [ "$fail" -eq 0 ] && [ "$skipped" -eq 0 ] && [ "$code" -eq 0 ]
           }
           run_check full full_serial
           exit "$failed"
