@@ -32,7 +32,7 @@ test("PR98 Chromium: post-discharge, duplicate warning, cancel/chart, correction
   assert.equal(await page.locator("#pipa-total").innerText(),"2");
   assert.equal(await page.locator("#pipa-cities").innerText(),"1");
   assert.equal(await page.locator("#indicator-pipa-cities tr").count(),1);
-  assert.match(await page.locator("#indicator-pipa-cities").innerText(),/Ibiaí\s+2/);
+  assert.deepEqual(await page.locator("#indicator-pipa-cities tr td").allTextContents(),["Ibiaí","2"]);
   const combinedChart=page.locator("#siash-indicator-charts article.panel").filter({has:page.locator("h3", {hasText:"PIPA por município"})});
   assert.match(await combinedChart.innerText(),/Ibiaí[\s\S]*2/);
   assert.doesNotMatch(await combinedChart.innerText(),/Ibiai/);
