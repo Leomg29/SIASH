@@ -34,3 +34,31 @@ test('June historical occupancy reference',()=>{
  const c=stats(Array.from({length:30},(_,i)=>row(i+1,i<18?7:6,1)));
  assert.equal(c.pd,198);assert.equal(c.ld,300);assert.equal(c.occ,66);assert.equal(c.los,6.6);
 });
+
+function januaryComparison(rows){
+ const nodes={};
+ const context={S:{daily:rows,settings:{beds:10},picc:[]},monthOf:d=>d.slice(0,7),pipaMonthTotal:()=>0,piccDaysInMonth:()=>0,thermalMonthCount:()=>0,
+  monthCoverage,currentMonth:()=>"2027-01",pad:n=>String(n).padStart(2,'0'),fmt:(v,n)=>v.toFixed(n).replace('.',','),$:id=>nodes[id]??={}};
+ vm.runInNewContext(src.slice(src.indexOf('function monthStats('),src.indexOf('function monthCoverage('))+src.slice(src.indexOf('function renderComparison()'),src.indexOf('function addMonths('))+';renderComparison()',context);
+ return nodes;
+}
+test('Janeiro de 2027 sem dezembro não gera tendência nem permanência fictícia',()=>{
+ const view=januaryComparison([{...row(1,0),date:'2027-01-01'}]);
+ assert.match(view['comparison-text'].textContent,/2026-11.*2026-12.*2027-01.*Sem comparação/);
+ assert.match(view['comparison-occ'].innerHTML,/—.*0,00%/);
+ assert.doesNotMatch(view['comparison-los'].innerHTML,/0,00/);
+});
+test('Virada com cobertura parcial, dias ausentes e Canguru incluído nas altas',()=>{
+ const view=januaryComparison([{...row(1,8),date:'2026-12-31'},...([7,7,9].map((v,i)=>({...row(1,v,1),date:'2027-01-0'+(i+1),altaCanguru:1})))]);
+ assert.match(view['comparison-occ'].innerHTML,/80,00%.*76,67%/);
+ assert.match(view['comparison-los'].innerHTML,/7,67/);
+ assert.match(view['comparison-text'].textContent,/3\/31 dias.*caiu 3,33 p.p.*Cobertura parcial/);
+});
+test('Gráficos preservam zero medido e ausência de denominador',()=>{
+ const code=fs.readFileSync('indicator-charts.js','utf8');
+ const chart=vm.runInNewContext(code.slice(code.indexOf('function chartValue('),code.indexOf('function monthlyChart('))+';chartValue');
+ assert.equal(chart({days:0,occ:0},'occ'),null);
+ assert.equal(chart({days:1,occ:0},'occ'),0);
+ assert.equal(chart({days:1,los:null},'los'),null);
+ assert.equal(chart({days:1,los:0},'los'),0);
+});

@@ -2,10 +2,10 @@
 (function(){
   const original=renderIndicators;
   // Reaproveita a renderização oficial; não altera a persistência de dados.
-  function formatNumber(value){
+  function formatNumber(value,decimal){
     const n=Number(value);
     if(!Number.isFinite(n))return "0";
-    return n.toLocaleString("pt-BR",{minimumFractionDigits:0,maximumFractionDigits:2});
+    return n.toLocaleString("pt-BR",{minimumFractionDigits:decimal?2:0,maximumFractionDigits:2});
   }
   function barChart(title,items,maxValue,suffix=""){
     const panel=document.createElement("article");panel.className="panel";
@@ -21,7 +21,7 @@
       const missing=item.value===null||item.value===undefined;
       const fill=document.createElement("div");fill.style.cssText="background:#995a35;height:100%;width:"+(missing?0:Math.max(0,Math.min(100,(Number(item.value)||0)/max*100)))+"%";
       track.appendChild(fill);
-      const value=document.createElement("strong");value.style.cssText="text-align:right;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums";value.textContent=missing?"Sem dados":formatNumber(item.value)+suffix;
+      const value=document.createElement("strong");value.style.cssText="text-align:right;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums";value.textContent=missing?"Sem dados":formatNumber(item.value,item.decimal||suffix!=="")+suffix;
       line.append(label,track,value);content.appendChild(line);
     });panel.appendChild(content);return panel;
   }
@@ -36,8 +36,13 @@
     const p=m.split("-").map(Number),d=new Date(p[0],p[1]-1+offset,1);
     return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0");
   }
+  function chartValue(stats,key){
+    if(!stats.days&&["pd","occ","los","ld"].includes(key))return null;
+    if(!stats.days&&!stats[key]&&!["days"].includes(key))return null;
+    return stats[key]??null;
+  }
   function monthlyChart(label,key,months){
-    const items=months.map(m=>{const stats=monthStats(m);return {label:m.slice(5)+"/"+m.slice(0,4),value:stats.days?Number(stats[key])||0:null};});
+    const items=months.map(m=>{const stats=monthStats(m);return {label:m,value:chartValue(stats,key)};});
     return barChart(label,items,["occ"].includes(key)?100:undefined,key==="occ"?"%":key==="los"?" d":"");
   }
   function renderCharts(){
@@ -46,23 +51,23 @@
     const selected=document.getElementById("indicator-month");
     if(!selected||!selected.value)return;
     const month=selected.value,stats=monthStats(month),rows=stats.rows||[];
-    const months=[-5,-4,-3,-2,-1,0].map(i=>monthBefore(month,i));
+    const months=[-2,-1,0].map(i=>monthBefore(month,i));
     container.replaceChildren();
     const heading=document.createElement("h3");heading.textContent="Painel gráfico completo dos indicadores";
     const note=document.createElement("p");note.className="muted";
-    note.textContent="Atualização automática pelos lançamentos existentes. Comparativos dos últimos seis meses até a competência selecionada; meses sem lançamentos diários são identificados como 'Sem dados', sem confundir ausência de registros com valor zero. Valores atuais são mostrados separadamente.";
+    note.textContent="Atualização automática pelos lançamentos existentes. Comparativos dos últimos três meses até a competência selecionada; “Sem dados” indica ausência de registros ou de base para o cálculo. Valores atuais são mostrados separadamente.";
     container.append(heading,note);
     const daily=rows.map(r=>({label:r.date.slice(8,10)+"/"+r.date.slice(5,7),value:Number(r.internados)||0}));
     const evolution=document.createElement("div");evolution.className="comparison-grid";
     evolution.appendChild(barChart("Pacientes-dia por data",daily));
-    evolution.appendChild(barChart("Ocupação mensal (%)",months.map(m=>({label:m.slice(5)+"/"+m.slice(0,4),value:monthStats(m).days?Number(monthStats(m).occ.toFixed(2)):null})),100,"%"));
+    evolution.appendChild(monthlyChart("Ocupação mensal (%)","occ",months));
     evolution.appendChild(monthlyChart("Pacientes-dia por mês","pd",months));
     evolution.appendChild(monthlyChart("Média de permanência por mês","los",months));
     container.appendChild(evolution);
     const h=document.createElement("h3");h.textContent="Indicadores da competência";container.appendChild(h);
     GROUPS.forEach(group=>{
       const grid=document.createElement("div");grid.className="comparison-grid";
-      const items=group.items.map(([label,key])=>({label,value:Number(stats[key])||0}));
+      const items=group.items.map(([label,key])=>({label,value:chartValue(stats,key),decimal:key==="occ"||key==="los"}));
       grid.appendChild(barChart(group.title,items));
       group.items.forEach(([label,key])=>grid.appendChild(monthlyChart(label+" — evolução mensal",key,months)));
       container.appendChild(grid);
