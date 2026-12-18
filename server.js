@@ -475,6 +475,28 @@ function detectDailyRecordRemoval(previousDaily,incomingDaily){
  }
  return {blocked:false};
 }
+// O censo de VM é simultâneo ao de internados. Eventos do dia não são um subconjunto.
+function invalidVmCensus(previous,rows){
+ const count=x=>Number.isSafeInteger(x)?x:typeof x==="string"&&/^(?:[0-9]|10)$/.test(x)?Number(x):NaN;
+ const known=new Map();
+ for(const r of previous){
+  if(!known.has(r?.date))known.set(r?.date,[]);
+  known.get(r?.date).push(r);
+ }
+ for(const r of rows){
+  if(!r)continue;
+  const old=known.get(r.date)||[];
+  if(r.vm===undefined&&!old.some(x=>x?.vm!==undefined))continue;
+  const vm=count(r.vm),total=count(r.internados);
+  if(vm>=0&&vm<=total&&total<=10)continue;
+  // Só preserva pares históricos inalterados, sem nova conferência.
+  const i=old.findIndex(x=>x&&x.vm===r.vm&&x.internados===r.internados&&(!r.censusConference||x.censusConference));
+  if(i<0)return true;
+  old.splice(i,1);
+ }
+ return false;
+}
+const vmCensusError={error:"INVALID_VM_CENSUS",message:"Confira os RN em VM e o total de internados no mesmo censo."};
 app.put("/api/state",auth,async(req,res)=>{
   const payload=req.body?.payload,base=Number(req.body?.base_revision);
   if(!payload||typeof payload!=="object"||Array.isArray(payload))return res.status(400).json({error:"Estado inválido."});
@@ -549,6 +571,7 @@ app.put("/api/state",auth,async(req,res)=>{
     for(const [date,count] of dateCounts(newDaily)){
       if(count>1&&count>(oldDateCounts.get(date)||0)){await client.query("ROLLBACK");return res.status(422).json({error:"CENSUS_DUPLICATE_DATE",date,message:"Existe mais de um lançamento para esta data. Confira antes de salvar."});}
     }
+    if(invalidVmCensus(oldDaily,newDaily)){await client.query("ROLLBACK");return res.status(422).json(vmCensusError);}
     // Proteção transacional: primeira conferência após a meia-noite,
     // sem substituição ou remoção de conferências históricas existentes.
     const {validateConferenceMutation}=require("./census-window.cjs");
@@ -624,6 +647,7 @@ app.put("/api/state/init",auth,async(req,res)=>{
   if(!payload||typeof payload!=="object"||Array.isArray(payload))
     return res.status(400).json({error:"Estado inválido."});
   if(req.user.r!=="owner"&&structuralChange({},payload))return res.status(403).json({error:"OWNER_REQUIRED"});
+  if(Array.isArray(payload.state?.daily)&&invalidVmCensus([],payload.state.daily))return res.status(422).json(vmCensusError);
   // Inicialização atômica: dois usuários não podem criar simultaneamente o estado central.
   const created=await pool.query(
     "INSERT INTO siash_state(id,payload,updated_by) VALUES(1,$1,$2) ON CONFLICT (id) DO NOTHING RETURNING revision",

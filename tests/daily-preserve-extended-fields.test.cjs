@@ -33,3 +33,28 @@ test('conferencia ativa e invalidada quando censo muda sem perder historico',()=
  assert.deepEqual(r.censusConferenceHistory,[{count:1},{count:2}]);
  assert.equal(r.extra,'preserve');
 });
+
+{
+ const server=fs.readFileSync('server.js','utf8');
+ const extract=(s,start,end)=>require('node:vm').runInNewContext('('+s.slice(s.indexOf(start),s.indexOf(end,s.indexOf(start)))+')');
+ const invalid=extract(server,'function invalidVmCensus(','const vmCensusError=');
+ const issue=extract(src,'function dailyVmIssue(','function validateDailyCanguruSubset(');
+ const row={date:'2027-01-01',internados:6,vm:7};
+ test('VM e internados no mesmo instante: todas as combinações de 0 a 10',()=>{
+  for(let n=0;n<=10;n++)for(let v=0;v<=10;v++){
+   assert.equal(!!issue(String(v),n),v>n);
+   assert.equal(invalid([],[{...row,internados:n,vm:v,admissoes:12,intub:13}]),v>n);
+  }
+ });
+ test('Recusa VM inválida e redução de internados incompatível',()=>{
+  for(const vm of [-1,1.5,'',null,true,{},'a',11])assert.equal(invalid([],[{...row,vm}]),true);
+  assert.equal(invalid([{...row,internados:8}],[row]),true);
+  assert.equal(invalid([{...row,vm:5}],[{...row,vm:undefined}]),true);
+ });
+ test('Preserva legado, permite correção e bloqueia nova conferência inconsistente',()=>{
+  assert.equal(invalid([row],[{...row,obs:'outra informação'}]),false);
+  assert.equal(invalid([row],[{...row,vm:6}]),false);
+  assert.equal(invalid([row],[{...row,censusConference:{}}]),true);
+  assert.equal(invalid([],[{date:row.date,internados:3}]),false);
+ });
+}
