@@ -69,8 +69,11 @@ function validateClinicalBundle(old, next, revision, moves, profiles){
   const expected=structuredClone(old.beds);
   const a=expected.find(b=>b.n===origin), b=expected.find(b=>b.n===target);
   if(move){
-    const known=["n","status","profile","rn","note","isolation"];
+    const known=["n","status","profile","rn","note","isolation","activeIsolation"];
     if([a,b].some(row=>Object.keys(row).some(k=>!known.includes(k))))return failure;
+    if(a.activeIsolation)b.activeIsolation=true;
+    else delete b.activeIsolation;
+    delete a.activeIsolation;
     Object.assign(b,{status:"Ocupado",rn,profile:h.profile,note:note||`Remanejado do leito ${origin}`});
     Object.assign(a,{status:"Livre",rn:"",profile:"Intensivo",note:""});
   }else a.profile=h.to;
@@ -109,6 +112,8 @@ function validateBedMovementMutation(previousPayload, nextPayload, revision) {
       if (!validBedNumber(n) || nums.has(n))
         return {ok:false,code:"BED_STATE_INVALID",path:"beds.n"};
       nums.add(n);
+      if(bed.activeIsolation!==undefined&&(bed.activeIsolation!==true||bed.status!=="Ocupado"))
+        return {ok:false,code:"BED_ACTIVE_ISOLATION_INVALID",path:"beds.activeIsolation"};
       if(bed.isolation!==undefined && bed.isolation!==(n===9||n===10))return {ok:false,code:"BED_ISOLATION_INVALID",path:"beds.isolation"};
       if (!["Livre","Ocupado","Bloqueado"].includes(bed.status) ||
           !["Intensivo","Intermediário"].includes(bed.profile))

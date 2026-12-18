@@ -208,7 +208,7 @@ async function initDb(){
 const STRONG_PASSWORD=/[!@#$%^&*._-]/;
 function validNewPassword(password){return typeof password==="string"&&password.length>=10&&password.length<=128&&STRONG_PASSWORD.test(password)}
 // Legacy states without settings acquire only the same defaults as blankState().
-const DEFAULT_UNIT={unit:"UTI Neonatal",beds:10,intensive:8,intermediate:2,target:85,hospital:"Fundação Hospitalar Dr. Moisés Magalhães Freire",aiProvider:"auto"};
+const DEFAULT_UNIT={unit:"UTI Neonatal",beds:10,intensive:10,intermediate:0,target:85,hospital:"Fundação Hospitalar Dr. Moisés Magalhães Freire",aiProvider:"auto"};
 function structuralChange(previous,next){
  const old=previous?.state?.settings;
  const current=next?.state?.settings;

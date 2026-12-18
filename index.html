@@ -219,7 +219,7 @@
 
 <!-- LEITOS -->
 <section id="view-leitos" class="view hidden">
-  <div class="hero"><div><h3>Gestão de Leitos Neonatais</h3><p>10 leitos físicos da Neonatal. O perfil assistencial de cada RN pode ser Intensivo ou Intermediário sem mudança física de leito. Leitos 09 e 10 são de isolamento.</p></div></div>
+  <div class="hero"><div><h3>Gestão de Leitos Neonatais</h3><p>10 leitos físicos da Neonatal. O perfil assistencial de cada RN pode ser Intensivo ou Intermediário sem mudança física de leito. Os quartos 09 e 10 são privativos. Para registrar ou encerrar o isolamento, use o botão no leito ocupado, de 01 a 10.</p></div></div>
   <article class="panel"><div class="panel-head"><h3>Integridade e conciliação de leitos</h3><span id="bed-sync-status" aria-live="polite">Rascunho local</span></div><div id="bed-reconciliation-alert" class="info-box" role="status" aria-live="polite">Conferência informativa, sem ajuste automático de censo ou indicadores.</div></article>
   <article class="panel"><div class="panel-head"><h3>Mapa de leitos</h3><span>situação atual</span></div><div id="bed-grid" class="bed-grid"></div></article>
   <div class="grid-2">
@@ -253,7 +253,7 @@
       <label>Motivo / observação<input id="move-note" placeholder="Ex.: necessidade de isolamento / organização do setor"></label>
       <button class="primary" type="submit">Remanejar RN</button>
     </form>
-    <div class="info-box">O remanejamento físico preserva o perfil assistencial atual do RN. Os Leitos 09 e 10 são identificados como isolamento, mas não são exclusivos de perfil intermediário.</div>
+    <div class="info-box">O remanejamento físico preserva o perfil assistencial atual do RN. O isolamento ativo acompanha o RN. A identificação do quarto privativo permanece no leito físico.</div>
   </article>
   <div class="grid-2">
     <article class="panel"><div class="panel-head"><h3>Histórico de perfis assistenciais</h3><span>sem mudança física</span></div><div class="table-wrap"><table><thead><tr><th>Data/hora</th><th>Leito</th><th>RN</th><th>De</th><th>Para</th><th>Observação</th></tr></thead><tbody id="profile-history-table"></tbody></table></div></article>
