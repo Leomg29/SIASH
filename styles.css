@@ -154,3 +154,27 @@ label small{display:block;margin-top:4px;color:#7b6f68;font-size:11px;line-heigh
  .topbar .top-actions{width:100%;justify-content:flex-start}
  .topbar .top-actions>*{max-width:100%;white-space:normal}
 }
+
+/* Pressão visual sem deslocar a área de clique ou os controles vizinhos. */
+#late-open {font-size:14px;line-height:1.35;white-space:normal}
+#late-panel #late-title {margin:4px 0 10px;font-size:1.3rem}
+#late-help {line-height:1.5;margin:0 0 16px;max-width:70ch}
+@media screen {
+  button:enabled:not([aria-disabled="true"]) {
+    transition:box-shadow 140ms ease-out;
+  }
+  button:is(.primary,.secondary,.danger):enabled:not([aria-disabled="true"]) {
+    box-shadow:inset 0 1px 0 #ffffff38,0 2px 0 #40241135,0 3px 5px #4024110f;
+  }
+  button:enabled:not([aria-disabled="true"]):active {
+    transition-duration:0s;
+    box-shadow:inset 0 3px 5px #15202752,inset 0 0 0 100px #15202714,0 0 0 transparent;
+  }
+  button:focus-visible {outline:3px solid #027b93;outline-offset:3px}
+}
+@media (prefers-reduced-motion:reduce) {
+  button:enabled:not([aria-disabled="true"]) {transition:none}
+}
+@media (forced-colors:active) {
+  button:enabled:not([aria-disabled="true"]):active {outline:2px solid Highlight;outline-offset:-3px}
+}

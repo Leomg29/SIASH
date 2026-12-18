@@ -502,7 +502,23 @@ test("Chromium: primeira conferência tardia registra 7 à meia-noite com 9 leit
     }
     await db.query("UPDATE siash_users SET role='clinical_supervisor' WHERE username=$1",[users[2]]);
     await openAs(manager,users[2]);
+    const recoveryButton=manager.locator("#late-open");
+    assert.equal(await recoveryButton.innerText(),"Recuperar registros pendentes");
+    await recoveryButton.hover();
+    const restingBox=await recoveryButton.boundingBox();
+    const shadow=()=>recoveryButton.evaluate(el=>getComputedStyle(el).boxShadow);
+    const restingShadow=await shadow();
+    await manager.mouse.down();
+    const pressedShadow=await shadow();
+    assert.match(pressedShadow,/inset/);
+    assert.notEqual(pressedShadow,restingShadow);
+    assert.deepEqual(await recoveryButton.boundingBox(),restingBox);
+    await manager.mouse.move(1,1);
+    await manager.mouse.up();
+    await manager.waitForFunction(expected=>getComputedStyle(document.querySelector("#late-open")).boxShadow===expected,restingShadow);
+    assert.equal(await manager.locator("#late-panel").isVisible(),false);
     await manager.click("#late-open");
+    assert.equal(await manager.locator("#late-help").isVisible(),true);
     const card=id=>manager.locator("#late-list article").filter({hasText:id});
     const item=card(submitted.protocol);
     await item.waitFor();
