@@ -74,7 +74,7 @@
     });
     const current=document.createElement("h3");current.textContent="Situação atual (não acumulativa)";container.appendChild(current);
     const currentGrid=document.createElement("div");currentGrid.className="comparison-grid";
-    const activePiccs=S.picc.filter(x=>x.status==="Ativo").length;
+    const activePiccs=stats.piccActive;
     currentGrid.appendChild(barChart("PICCs ativos agora",[{label:"Ativos",value:activePiccs}]));
     const latest=rows.length?rows[rows.length-1]:null;
     currentGrid.appendChild(barChart("RN em VM — último dia lançado no mês",latest?[{label:latest.date.slice(8,10)+"/"+latest.date.slice(5,7),value:Number(latest.vm)||0}]:[]));
