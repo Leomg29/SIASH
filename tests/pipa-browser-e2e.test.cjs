@@ -28,6 +28,15 @@ test("PR98 Chromium: post-discharge, duplicate warning, cancel/chart, correction
   assert.equal(await page.evaluate(()=>S.pipa.length),2);
   await page.evaluate(()=>{document.querySelector("#indicator-month").value="2026-11";renderIndicators()});
   assert.match(await page.locator("#indicator-pipa-cities").innerText(),/Ibiaí/);
+  // Both accepted rows count, but orthographic variants must share one municipality in all views.
+  assert.equal(await page.locator("#pipa-total").innerText(),"2");
+  assert.equal(await page.locator("#pipa-cities").innerText(),"1");
+  assert.equal(await page.locator("#indicator-pipa-cities tr").count(),1);
+  assert.match(await page.locator("#indicator-pipa-cities").innerText(),/Ibiaí\s+2/);
+  const combinedChart=page.locator("#siash-indicator-charts article.panel").filter({has:page.locator("h3", {hasText:"PIPA por município"})});
+  assert.match(await combinedChart.innerText(),/Ibiaí[\s\S]*2/);
+  assert.doesNotMatch(await combinedChart.innerText(),/Ibiai/);
+  assert.equal(await page.evaluate(()=>S.pipa[1].city),"Ibiai");
   // Cancel the second record; the original remains in S.pipa and the graph excludes it.
   const dialogs=["accept","prompt"];page.on("dialog",async d=>{if(dialogs.shift()==="prompt")await d.accept("Cancelamento confirmado por conferência de origem");else await d.accept()});
   await page.evaluate(()=>deletePipa(1));
