@@ -39,6 +39,9 @@ test("PR96 Chromium: invalid occupancy blocked before local or cloud write",{ski
   await page.locator("#profile-form button[type=submit]").click();
   assert.equal(await page.evaluate(()=>S.beds[0].profile),"Intermediário");
   assert.equal(await page.evaluate(()=>S.profileHistory.at(-1).bed),1);
+  await page.locator('[data-isolate="1"]').click();
+  assert.equal(await page.evaluate(()=>S.beds[0].activeIsolation),true);
+  assert.match(await page.locator('#bed-grid').innerText(),/Isolamento ativo/);
   await page.locator("#move-origin").selectOption("1");
   await page.locator("#move-target").selectOption("9");
   await page.locator("#move-bed-form button[type=submit]").click();
@@ -46,6 +49,10 @@ test("PR96 Chromium: invalid occupancy blocked before local or cloud write",{ski
   assert.equal(await page.evaluate(()=>S.beds[8].profile),"Intermediário");
   assert.equal(await page.evaluate(()=>S.beds[0].status),"Livre");
   assert.equal(await page.evaluate(()=>S.bedMoves.at(-1).target),9);
+  assert.deepEqual(await page.evaluate(()=>S.beds.filter(b=>b.activeIsolation).map(b=>b.n)),[9]);
+  await page.locator('[data-isolate="9"]').click();
+  assert.equal(await page.evaluate(()=>S.beds.some(b=>b.activeIsolation)),false);
+  assert.deepEqual(await page.evaluate(()=>S.beds.filter(b=>b.isolation).map(b=>b.n)),[9,10]);
   await page.evaluate(()=>{
     S.daily=[{date:todayISO(),internados:3}];
     renderBeds();
