@@ -44,3 +44,26 @@ test('frontend preserva rascunho no HTTP 409 e expõe histórico de retificaçõ
  assert.match(app,/SIASH_CLOUD\.conflict=true;/);
  assert.match(app,/localStorage\.setItem\(STORE,JSON\.stringify\(S\)\)/);
 });
+
+
+test('agrupamento municipal utiliza chave existente, preserva quantidades e grafia original',()=>{
+ const source=app.slice(app.indexOf('function pipaMunicipalityKey('),app.indexOf('function pipaCountOn('));
+ const group=vm.runInNewContext(source+';pipaMunicipalityGroups');
+ const records=[{city:'Ibiaí',qty:1},{city:' IBIAI ',qty:'2'},{city:'Várzea da Palma',qty:1},{city:'__proto__',qty:4},{city:'constructor',qty:5}];
+ const before=JSON.stringify(records);
+ const grouped=group(records,{});
+ assert.deepEqual(Object.entries(grouped),[['Ibiaí',3],['Várzea da Palma',1],['__proto__',4],['constructor',5]]);
+ assert.equal(Object.values(grouped).reduce((n,q)=>n+q,0),13);
+ assert.equal(JSON.stringify(records),before);
+ assert.equal(Object.getPrototypeOf(grouped),Object.prototype);
+});
+
+test('conciliação municipal mantém PIPA legado separado e desconsidera cancelados',()=>{
+ const source=app.slice(app.indexOf('function pipaMunicipalityKey('),app.indexOf('function thermalCount('));
+ const S={daily:[{date:'2026-12-31',pipa:3}],pipa:[{date:'2026-12-31',city:'Ibiaí',qty:1},{date:'2026-12-31',city:'Ibiai',qty:2},{month:'2026-12',city:'Ibiaí',qty:1},{date:'2027-01-01',city:'Ibiaí',qty:2},{date:'2026-12-31',city:'Ibiaí',qty:9,cancelledAt:'2027-01-02'}]};
+ const before=JSON.stringify(S),context={S,monthOf:d=>d.slice(0,7)};
+ const result=vm.runInNewContext(source+';({audit:pipaReconciliationSummary("2026-12"),daily:pipaCountOn("2026-12-31"),monthly:pipaMonthTotal("2026-12"),jan:pipaMonthTotal("2027-01"),groups:pipaMunicipalityGroups(S.pipa.filter(x=>!x.cancelledAt&&(x.date?monthOf(x.date):x.month)==="2026-12"))})',context);
+ assert.equal(result.daily,3);assert.equal(result.monthly,4);assert.equal(result.jan,2);
+ assert.equal(result.audit.legacyDaily,3);assert.equal(result.audit.overlapDays,1);assert.equal(result.audit.monthlyOnly,1);
+ assert.deepEqual(Object.entries(result.groups),[['Ibiaí',4]]);assert.equal(JSON.stringify(S),before);
+});
