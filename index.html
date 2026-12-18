@@ -181,7 +181,7 @@
       <label>PICCs inseridos nesta data — automático<input id="d-picc" type="number" min="0" value="0" readonly><small>Calculado pela data de inserção registrada na Gestão de PICC. Total na competência: <strong id="d-picc-month">0</strong>.</small></label>
       <label>Teste do pezinho<input id="d-pezinho" type="number" min="0" value="0"></label>
       <label>Intubações no dia<input id="d-intub" type="number" min="0" value="0"></label>
-      <label>RN em VM — censo do dia<input id="d-vm" type="number" min="0" value="0"><small>Quantos RNs estão em ventilação mecânica neste dia. O mesmo RN pode permanecer aqui por vários dias.</small></label>
+      <label>RN em VM — censo do dia<input id="d-vm" type="number" min="0" max="10" step="1" required value="0"><small>Conte os RN em ventilação mecânica no mesmo horário do censo de internados. Informe 0 se nenhum estiver em VM.</small></label>
       <label>Extubação programada<input id="d-extub-prog" type="number" min="0" value="0"></label>
       <label>Extubação acidental<input id="d-extub" type="number" min="0" value="0"></label>
       <label>Lesão por pressão<input id="d-lpp" type="number" min="0" value="0"></label>

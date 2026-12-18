@@ -53,6 +53,15 @@ test("PostgreSQL isolado: censo exclusivamente manual, legado preservado e admis
   const daily={date:referenceDate,internados:3,admissoes:0};
   await db.query("INSERT INTO siash_state(id,payload,revision,updated_at) VALUES(1,$1,1,$2)",[{state:{daily:[daily]}},before]);
   await db.query("INSERT INTO siash_daily_admission_records(reference_date,admission_count,ever_admitted,recorded_at,recorded_by) VALUES($1,0,FALSE,$2,'ci')",[referenceDate,before]);
+  const excessive=await fetch("http://127.0.0.1:"+port+"/api/state",{
+   method:"PUT",headers:{"Content-Type":"application/json",Authorization:"Bearer "+auth},
+   body:JSON.stringify({base_revision:1,payload:{state:{daily:[{...daily,vm:4}]}}})
+  });
+  assert.equal(excessive.status,422);
+  assert.equal((await excessive.json()).error,"INVALID_VM_CENSUS");
+  const unchanged=(await db.query("SELECT revision,payload FROM siash_state WHERE id=1")).rows[0];
+  assert.equal(Number(unchanged.revision),1);
+  assert.deepEqual(unchanged.payload.state.daily,[daily]);
   // Sem conferencia, a leitura repetida nao cria nem promove fechamento automatico.
   let r=await get();assert.equal(r.status,200);let body=await r.json();
   assert.equal(body.status,"pending");assert.equal(body.legacyAutomaticRecordExists,false);
