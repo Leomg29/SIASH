@@ -1205,14 +1205,19 @@ function currentMonth(){return monthOf(todayISO())}
 function pipaMunicipalityKey(value){return String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("pt-BR").replace(/[^a-z0-9]+/g," ").trim().replace(/\s+/g," ")}
 function pipaPossibleDuplicates(candidate){return S.pipa.filter(x=>!x.cancelledAt&&(x.date||"")===candidate.date&&(x.date?monthOf(x.date):x.month)===candidate.month&&pipaMunicipalityKey(x.city)===pipaMunicipalityKey(candidate.city)&&Number(x.qty)===Number(candidate.qty))}
 // Consolidar somente a apresentação; os encaminhamentos e a grafia original permanecem intactos.
-function pipaMunicipalityGroups(rows,groups=Object.create(null)){
- const entries=new Map();
- for(const row of rows){
+function pipaMunicipalityAccumulator(groups){
+ const labels=new Map();
+ return row=>{
   const label=String(row.city||"").trim()||"Não informado",key=pipaMunicipalityKey(label)||label;
-  if(!entries.has(key))entries.set(key,{label,qty:0});
-  entries.get(key).qty+=Number(row.qty)||0;
- }
- for(const {label,qty} of entries.values())Object.defineProperty(groups,label,{value:qty,enumerable:true,configurable:true,writable:true});
+  if(!labels.has(key)){
+   labels.set(key,label);
+   Object.defineProperty(groups,label,{value:0,enumerable:true,configurable:true,writable:true});
+  }
+  groups[labels.get(key)]+=Number(row.qty)||0;
+ };
+}
+function pipaMunicipalityGroups(rows,groups=Object.create(null)){
+ rows.forEach(pipaMunicipalityAccumulator(groups));
  return groups;
 }
 function pipaCountOn(date){return S.pipa.filter(x=>!x.cancelledAt&&x.date===date).reduce((n,x)=>n+(Number(x.qty)||0),0)}
@@ -1648,7 +1653,7 @@ function renderIndicators(){fillMonthSelect("indicator-month");const m=$("indica
  if(!balanceAlert){balanceAlert=document.createElement("div");balanceAlert.id="indicator-balance-alert";balanceAlert.setAttribute("role","status");balanceAlert.className="indicator-coverage-alert";coverageAlert.insertAdjacentElement("afterend",balanceAlert)}
  balanceAlert.hidden=balanceWarnings.length===0;
  balanceAlert.textContent=balanceWarnings.length?"Conferência de consistência: "+balanceWarnings.map(w=>w.type==="balance"?w.date+": saldo esperado "+w.expected+", informado "+w.actual+" (diferença "+w.difference+").":w.type==="duplicate"?w.date+": "+w.occurrences+" lançamentos na mesma data.":w.date+": "+({"gap":"lacuna entre dias","invalid-count":"contagem inválida","invalid-date":"data inválida","not-comparable":"comparação impedida por data anterior duplicada ou inválida"}[w.type]||"verificar lançamento")+".").join(" ")+" Nenhum registro foi alterado automaticamente.":"";
- const overlaps=canguruSourceOverlap(m),inconsistencies=canguruConsistencyAudit(m);$("indicator-production").innerHTML=prod.map(x=>`<tr><th>${x[0]}</th><td>${x[1]}</td></tr>`).join("")+(overlaps.length?`<tr><td colspan="2" role="status"><strong>Auditoria Leito Canguru:</strong> ${overlaps.length} dia(s) com preenchimento simultâneo dos campos histórico e atual (${overlaps.map(r=>safe(dateBR(r.date))).join(", ")}). A soma exibida foi preservada; conferir os registros antes de concluir que há duplicidade.</td></tr>`:"")+(inconsistencies.length?`<tr><td colspan="2" role="status"><strong>Conferência de consistência:</strong> ${inconsistencies.length} dia(s) com altas para Leito Canguru superiores ao total de altas registrado (${inconsistencies.map(r=>safe(dateBR(r.date))).join(", ")}). Verificar classificação e lançamentos; nenhum valor foi alterado.</td></tr>`:"");const g={};pipaMunicipalityGroups(S.pipa.filter(x=>!x.cancelledAt&&(x.date?monthOf(x.date):x.month)===m),g);$("indicator-pipa-cities").innerHTML=Object.entries(g).sort((a,b)=>b[1]-a[1]).map(([c,q])=>`<tr><td>${safe(c)}</td><td>${q}</td></tr>`).join("")||'<tr><td colspan="2">Sem dados PIPA por município.</td></tr>'}
+ const overlaps=canguruSourceOverlap(m),inconsistencies=canguruConsistencyAudit(m);$("indicator-production").innerHTML=prod.map(x=>`<tr><th>${x[0]}</th><td>${x[1]}</td></tr>`).join("")+(overlaps.length?`<tr><td colspan="2" role="status"><strong>Auditoria Leito Canguru:</strong> ${overlaps.length} dia(s) com preenchimento simultâneo dos campos histórico e atual (${overlaps.map(r=>safe(dateBR(r.date))).join(", ")}). A soma exibida foi preservada; conferir os registros antes de concluir que há duplicidade.</td></tr>`:"")+(inconsistencies.length?`<tr><td colspan="2" role="status"><strong>Conferência de consistência:</strong> ${inconsistencies.length} dia(s) com altas para Leito Canguru superiores ao total de altas registrado (${inconsistencies.map(r=>safe(dateBR(r.date))).join(", ")}). Verificar classificação e lançamentos; nenhum valor foi alterado.</td></tr>`:"");const g={};S.pipa.filter(x=>!x.cancelledAt&&(x.date?monthOf(x.date):x.month)===m).forEach(pipaMunicipalityAccumulator(g));$("indicator-pipa-cities").innerHTML=Object.entries(g).sort((a,b)=>b[1]-a[1]).map(([c,q])=>`<tr><td>${safe(c)}</td><td>${q}</td></tr>`).join("")||'<tr><td colspan="2">Sem dados PIPA por município.</td></tr>'}
 function renderComparison(){
  const current=currentMonth(),parts=current.split("-").map(Number),months=[];
  for(let offset=-2;offset<=0;offset++){const d=new Date(parts[0],parts[1]-1+offset,1);months.push(`${d.getFullYear()}-${pad(d.getMonth()+1)}`)}
