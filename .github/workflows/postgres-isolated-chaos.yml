@@ -109,3 +109,9 @@ jobs:
         run: |
           psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
           node --test tests/legacy-recovery-races.test.cjs
+      - name: Diet map central persistence and browser integrity
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/diet-episode.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/diet-map-central.test.cjs
