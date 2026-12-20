@@ -8,6 +8,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto=require("node:crypto");
 const docsGuard=require("./docs-governance-integrity.cjs");
+const siashApiAccessSql=require("./siash-api-access.cjs");
 const os = require("os");
 const { execFile } = require("child_process");
 const { promisify, isDeepStrictEqual } = require("util");
@@ -191,6 +192,7 @@ async function initDb(){
       action TEXT NOT NULL,
       details JSONB
     );
+    ${siashApiAccessSql}
   `);
   await pool.query(`DO $role$ DECLARE item record; BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='siash_users'::regclass
