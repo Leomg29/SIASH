@@ -69,11 +69,14 @@ function validateClinicalBundle(old, next, revision, moves, profiles){
   const expected=structuredClone(old.beds);
   const a=expected.find(b=>b.n===origin), b=expected.find(b=>b.n===target);
   if(move){
-    const known=["n","status","profile","rn","note","isolation","activeIsolation"];
+    const known=["n","status","profile","rn","note","isolation","activeIsolation","episodeId"];
     if([a,b].some(row=>Object.keys(row).some(k=>!known.includes(k))))return failure;
     if(a.activeIsolation)b.activeIsolation=true;
     else delete b.activeIsolation;
     delete a.activeIsolation;
+    // Only the authoritative origin episode may follow a validated physical transfer.
+    if(a.episodeId)b.episodeId=a.episodeId;else delete b.episodeId;
+    delete a.episodeId;
     Object.assign(b,{status:"Ocupado",rn,profile:h.profile,note:note||`Remanejado do leito ${origin}`});
     Object.assign(a,{status:"Livre",rn:"",profile:"Intensivo",note:""});
   }else a.profile=h.to;
