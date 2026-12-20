@@ -178,3 +178,60 @@ label small{display:block;margin-top:4px;color:#7b6f68;font-size:11px;line-heigh
 @media (forced-colors:active) {
   button:enabled:not([aria-disabled="true"]):active {outline:2px solid Highlight;outline-offset:-3px}
 }
+
+/* Mapa de Dietas — identificação e cabeçalho preservados durante a rolagem. */
+#view-dietas .panel-head{flex-wrap:wrap}
+#view-dietas #diet-status{line-height:1.35}
+#view-dietas .diet-status-blocked{background:#fff2ed;color:#923527;font-weight:700;border:1px solid #eac6ba;border-radius:9px;padding:8px 10px}
+#view-dietas .diet-toolbar{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+#view-dietas .diet-toolbar label,#view-dietas .diet-author-label{display:flex;flex-direction:column;gap:6px;font-size:.86rem;font-weight:650}
+#view-dietas input:not([type="checkbox"]):not([type="hidden"]),#view-dietas select{border:1px solid #bcc9cd;border-radius:9px;padding:9px 8px;min-height:38px;color:var(--text);background:#fff}
+#view-dietas input:disabled,#view-dietas select:disabled{background:#f0f3f4;color:var(--muted);cursor:not-allowed}
+#view-dietas input:focus-visible,#view-dietas select:focus-visible,#view-dietas .diet-table-wrap:focus-visible,#view-dietas summary:focus-visible{outline:3px solid #027b93;outline-offset:2px}
+#view-dietas #diet-scroll-help{font-size:.82rem;margin:12px 0 8px}
+#view-dietas .diet-table-wrap{--diet-bed-width:62px;--diet-rn-width:242px;max-width:100%;max-height:min(62vh,590px);overflow:auto;border:1px solid var(--border);border-radius:12px;isolation:isolate}
+#view-dietas .diet-table{width:calc(var(--diet-bed-width) + var(--diet-rn-width) + 1156px);table-layout:fixed;border-collapse:separate;border-spacing:0}
+#view-dietas .diet-col-bed{width:var(--diet-bed-width)}
+#view-dietas .diet-col-rn{width:var(--diet-rn-width)}
+#view-dietas .diet-col-mode{width:220px}
+#view-dietas .diet-col-formula{width:164px}
+#view-dietas .diet-col-volume{width:108px}
+#view-dietas .diet-col-interval{width:160px}
+#view-dietas .diet-col-note{width:232px}
+#view-dietas .diet-table th,#view-dietas .diet-table td{padding:8px;white-space:normal;vertical-align:middle}
+#view-dietas .diet-table thead th{position:sticky;top:0;z-index:3;background:#eef2f3;color:#43545a;font-weight:750}
+#view-dietas .diet-table tr>*:first-child,#view-dietas .diet-table tr>*:nth-child(2){position:sticky;z-index:2}
+#view-dietas .diet-table tr>*:first-child{left:0;text-align:center}
+#view-dietas .diet-table tr>*:nth-child(2){left:var(--diet-bed-width);box-shadow:3px 0 5px #22333a12;border-right:1px solid var(--border)}
+#view-dietas .diet-table thead tr>*:first-child,#view-dietas .diet-table thead tr>*:nth-child(2){z-index:4}
+#view-dietas .diet-table tbody tr>*{background:#fff}
+#view-dietas .diet-table tbody .diet-row-free>*{background:#f7faf9}
+#view-dietas .diet-table tbody .diet-row-unavailable>*{background:#f5f5f5}
+#view-dietas .diet-table tbody .diet-row-occupied th{color:var(--primary);font-weight:800}
+#view-dietas .diet-table tbody .diet-row-occupied td:nth-child(2){background:#fff8f3}
+#view-dietas .diet-table tbody input:not([type="hidden"]),#view-dietas .diet-table tbody select{width:100%;min-width:0}
+#view-dietas .diet-rn-name{display:block;overflow-wrap:anywhere;line-height:1.35;font-weight:700}
+#view-dietas .diet-rn-name:empty{display:none}
+#view-dietas .diet-bed-status{display:block;font-size:.78rem;line-height:1.35;color:var(--muted);overflow-wrap:anywhere}
+#view-dietas .diet-row-occupied .diet-bed-status{color:#8a4f2d}
+#view-dietas .diet-row-free .diet-bed-status{color:#34714b;font-weight:650}
+#view-dietas .diet-review{display:grid;gap:12px;margin:16px 0}
+#view-dietas .diet-author-label{max-width:420px}
+#view-dietas .diet-check-label{display:flex;align-items:flex-start;gap:10px;background:#f8f3ee;border:1px solid #e5d6c9;border-radius:10px;padding:12px;line-height:1.45}
+#view-dietas .diet-check-label input{flex:0 0 auto;width:18px;height:18px;margin:2px 0 0;accent-color:var(--primary)}
+#view-dietas .diet-actions{display:flex;gap:8px;flex-wrap:wrap}
+#view-dietas .diet-actions button:disabled{background:#e8ecee;color:#657277;box-shadow:none;cursor:not-allowed}
+#view-dietas .diet-archive{border-top:1px solid var(--border);padding-top:12px}
+#view-dietas .diet-archive summary{cursor:pointer;font-weight:700;color:var(--primary)}
+#view-dietas .diet-archive #diet-history{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:620px){
+ #view-dietas .diet-table-wrap{--diet-bed-width:44px;--diet-rn-width:112px;max-height:58vh}
+ #view-dietas .diet-table{width:calc(var(--diet-bed-width) + var(--diet-rn-width) + 894px)}
+ #view-dietas .diet-col-mode,#view-dietas .diet-col-note{width:150px}
+ #view-dietas .diet-col-formula{width:142px}
+ #view-dietas .diet-col-volume{width:90px}
+ #view-dietas .diet-col-interval{width:130px}
+ #view-dietas .diet-table th,#view-dietas .diet-table td{padding:7px 6px}
+ #view-dietas .diet-rn-name{font-size:.83rem}
+ #view-dietas .diet-actions button{width:100%}
+}
