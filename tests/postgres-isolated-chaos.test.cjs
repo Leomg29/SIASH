@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const fs=require('node:fs');
 const vm=require('node:vm');
+const siashApiAccessSql=require('../siash-api-access.cjs');
 const {Pool}=process.env.SIASH_ISOLATED_CI==='1'?require('pg'):{Pool:null};
 const {setTimeout:delay}=require('node:timers/promises');
 
@@ -22,6 +23,31 @@ const payload=state=>({state,security:{},schema:'siash-ci-isolated',savedAt:new 
 const put=(state,revision,signal)=>json('/api/state','PUT',{payload:payload(state),base_revision:revision},signal);
 async function current(){const r=await json('/api/state');assert.equal(r.status,200);return r.body}
 async function seed(state){await pool.query('UPDATE siash_state SET payload=$1,revision=1 WHERE id=1',[payload(state)]);}
+async function seedLegacyApiGrants(){
+ // Model hosted default grants on both newly created and pre-existing tables.
+ // These roles and data are synthetic, in the already guarded ephemeral DB.
+ await pool.query(`
+  DO $roles$ BEGIN
+    IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+  END $roles$;
+  GRANT USAGE ON SCHEMA public TO anon, authenticated;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC, anon, authenticated;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO PUBLIC, anon, authenticated;
+  CREATE TABLE public.siash_daily_admission_records(
+    reference_date DATE PRIMARY KEY,
+    admission_count INTEGER NOT NULL CHECK(admission_count>=0),
+    ever_admitted BOOLEAN NOT NULL DEFAULT FALSE,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    recorded_by TEXT NOT NULL
+  );
+  INSERT INTO public.siash_daily_admission_records(reference_date,admission_count,ever_admitted,recorded_by)
+    VALUES ('2000-01-01',3,TRUE,'synthetic-legacy-fixture');
+  GRANT SELECT(admission_count), UPDATE(admission_count) ON public.siash_daily_admission_records TO anon;
+  CREATE TABLE public.unrelated_acl_control(id SERIAL PRIMARY KEY);
+ `);
+ assert.equal((await pool.query("SELECT has_table_privilege('anon','public.siash_daily_admission_records','SELECT') AS allowed")).rows[0].allowed,true);
+}
 async function boot(){
  child=spawn(process.execPath,['server.js'],{env:{...process.env,PORT:'18780',DATABASE_URL:DB,PGSSLMODE:'disable',JWT_SECRET:SECRET},stdio:['ignore','pipe','pipe']});
  let logs='';child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);
@@ -40,7 +66,58 @@ test('PostgreSQL real isolado: corrida, falha de rede, rascunho e conciliacao ma
  assert.equal(process.env.SIASH_ISOLATED_CI,'1','Execução permitida apenas em CI isolado');
  assert.equal(process.env.DATABASE_URL,DB,'Banco deve ser exclusivamente o container efêmero');
  try{
+  await seedLegacyApiGrants();
   await boot();
+  await t.test('API roles cannot bypass Express on legacy and newly created SIASH tables',async()=>{
+   const tables=['siash_users','siash_state','siash_documents','siash_doc_access','siash_doc_artifacts','siash_doc_publication_audit','siash_state_history','siash_pending_tasks','siash_pending_history','siash_pipa_cancellation_audit','siash_pipa_rectification_audit','siash_daily_admission_records','siash_census_auto_closures','siash_census_late_requests','siash_census_late_events','siash_cloud_audit','siash_shift_revocations','siash_shift_requests','siash_shift_decisions'];
+   const rows=(await pool.query(`
+    SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+      has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS anon_access,
+      has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS auth_access,
+      has_any_column_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,REFERENCES') AS anon_columns,
+      has_any_column_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,REFERENCES') AS auth_columns
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND c.relkind='r' AND c.relname=ANY($1::text[]) ORDER BY c.relname
+   `,[tables])).rows;
+   assert.deepEqual(rows.map(r=>r.relname),[...tables].sort());
+   for(const row of rows){
+    assert.equal(row.relrowsecurity,true,row.relname);
+    assert.equal(row.relforcerowsecurity,false,row.relname);
+    for(const field of ['anon_access','auth_access','anon_columns','auth_columns'])assert.equal(row[field],false,row.relname+' '+field);
+   }
+   const sequences=(await pool.query(`
+    SELECT c.relname,
+      has_sequence_privilege('anon',c.oid,'USAGE,SELECT,UPDATE') AS anon_access,
+      has_sequence_privilege('authenticated',c.oid,'USAGE,SELECT,UPDATE') AS auth_access
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND c.relkind='S' AND c.relname LIKE 'siash_%'
+   `)).rows;
+   assert.ok(sequences.length>0);
+   for(const seq of sequences){
+    assert.equal(seq.anon_access,false,seq.relname);assert.equal(seq.auth_access,false,seq.relname);
+   }
+   for(const role of ['anon','authenticated']){
+    const client=await pool.connect();
+    try{
+     await client.query('SET ROLE '+role);
+     await assert.rejects(client.query('SELECT admission_count FROM public.siash_daily_admission_records'),{code:'42501'});
+     await assert.rejects(client.query('UPDATE public.siash_daily_admission_records SET admission_count=99 WHERE false'),{code:'42501'});
+     await assert.rejects(client.query("INSERT INTO public.siash_daily_admission_records(reference_date,admission_count,recorded_by) SELECT DATE '2000-01-02',1,'synthetic' WHERE false"),{code:'42501'});
+     await assert.rejects(client.query('DELETE FROM public.siash_daily_admission_records WHERE false'),{code:'42501'});
+    }finally{await client.query('RESET ROLE');client.release()}
+   }
+   assert.equal((await current()).revision,1,'authenticated Express endpoint remains functional');
+  });
+  await t.test('ACL hardening is idempotent, preserves legacy rows and leaves unrelated tables alone',async()=>{
+   const query="SELECT reference_date::text,admission_count,ever_admitted,recorded_by FROM public.siash_daily_admission_records WHERE reference_date='2000-01-01'";
+   const before=(await pool.query(query)).rows;
+   assert.deepEqual(before,[{reference_date:'2000-01-01',admission_count:3,ever_admitted:true,recorded_by:'synthetic-legacy-fixture'}]);
+   await pool.query(siashApiAccessSql);
+   await pool.query(siashApiAccessSql);
+   assert.deepEqual((await pool.query(query)).rows,before);
+   const unrelated=(await pool.query("SELECT c.relrowsecurity, has_table_privilege('anon',c.oid,'SELECT') AS allowed FROM pg_class c WHERE c.oid='public.unrelated_acl_control'::regclass")).rows[0];
+   assert.deepEqual(unrelated,{relrowsecurity:false,allowed:true});
+  });
   await t.test('dois PUT concorrentes no mesmo leito/PICC: um 200 e outro 409',async()=>{
    await seed({beds:[bed('BASE','PICC-BASE')]});
    const base=await current();assert.equal(base.revision,1);
