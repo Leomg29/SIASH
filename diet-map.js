@@ -8,7 +8,7 @@ const MILK_OPTIONS=["Neocate","Pregomim","Aptamil Pré","Aptamil 1","LHP"];
 const milkSelect=(i,k,value)=>{
  const current=String(value||"").trim();
  const options=current&&!MILK_OPTIONS.includes(current)?[current,...MILK_OPTIONS]:MILK_OPTIONS;
- return '<select id="diet-'+i+'-'+k+'"><option value="">Selecione a fórmula</option>'+options.map(v=>'<option value="'+esc(v)+'" '+(current===v?'selected':'')+'>'+esc(v)+(v===current&&!MILK_OPTIONS.includes(v)?' (registro anterior)':'')+'</option>').join("")+"</select>";
+ return '<select id="diet-'+i+'-'+k+'" aria-label="Leito '+(i+1)+' · Fórmula '+(k==='milk1'?'1':'2')+'"><option value="">Selecione a fórmula</option>'+options.map(v=>'<option value="'+esc(v)+'" '+(current===v?'selected':'')+'>'+esc(v)+(v===current&&!MILK_OPTIONS.includes(v)?' (registro anterior)':'')+'</option>').join("")+"</select>";
 };
 const occupied=b=>b&&b.status==="Ocupado"&&String(b.rn||"").trim();
 const currentBed=n=>S.beds.find(b=>Number(b.n)===n);
@@ -101,19 +101,47 @@ function renderHistory(){
   return "<p>"+esc(map.issuedAt)+" · "+esc(map.author)+"</p><ul>"+rows+"</ul>";
  }).join("")||"<p>Sem emissões arquivadas para esta data.</p>";
 }
+function bedPresentation(r){
+ const bed=currentBed(r.bed);
+ const isOccupied=bed?.status==="Ocupado";
+ const isFree=bed?.status==="Livre";
+ return {
+  rowClass:isOccupied?"diet-row-occupied":isFree?"diet-row-free":"diet-row-unavailable",
+  status:isOccupied?(r.rn?(r.episodeId?"Ocupado":"Ocupado · identidade pendente"):"Ocupado · identificação indisponível"):isFree?"Livre":bed?.status||"Situação indisponível"
+ };
+}
+function refreshBedPresentation(){
+ // Livre/bloqueado podem mudar sem alterar a linha clínica; não recrie campos em edição.
+ const rows=$d("diet-rows")?.rows;
+ if(!rows)return;
+ draft.rows.forEach((r,i)=>{
+  const row=rows[i];if(!row)return;
+  const {rowClass,status}=bedPresentation(r);
+  row.className=rowClass;
+  const label=row.querySelector(".diet-bed-status");
+  if(label&&label.textContent!==status)label.textContent=status;
+ });
+}
 function render(){
  if(!$d("diet-rows")||!draft)return;
  renderHistory();
  $d("diet-source").textContent=draft.source?"Rascunho baseado no mapa emitido de "+draft.source+"; confira todas as prescrições.":"Mapa novo; confira todas as prescrições.";
  $d("diet-author").value=draft.author||"";
  $d("diet-check").checked=!!draft.checked;
- $d("diet-status").textContent=draft.rows.some(row=>row.rn&&!row.episodeId)
+ const identityBlocked=draft.rows.some(row=>row.rn&&!row.episodeId);
+ $d("diet-status").textContent=identityBlocked
   ?"Emissão bloqueada: internação sem identidade confirmada no servidor."
   :draft.status==="emitido"?"Mapa emitido — alterações exigem nova emissão":"Rascunho não emitido";
+ $d("diet-status").classList.toggle("diet-status-blocked",identityBlocked);
+ // Espelha uma condição já existente de validate(); persist() mantém toda a validação original.
+ $d("diet-issue").disabled=identityBlocked;
  $d("diet-rows").innerHTML=draft.rows.map((r,i)=>{
- const field=(k,type="text",attrs="")=>'<input id="diet-'+i+'-'+k+'" type="'+type+'" value="'+esc(r[k])+'" '+attrs+'>';
- const sel='<select id="diet-'+i+'-mode">'+[["unica","Dieta única"],["transicao","Transição (preparos separados)"],["alternativa","Alternativas (uma ou outra)"]].map(([v,t])=>'<option value="'+v+'" '+(r.mode===v?"selected":"")+'>'+t+'</option>').join("")+'</select>';
- return '<tr><td>'+String(r.bed).padStart(2,"0")+'</td><td>'+field("rn","text","readonly")+'</td><td>'+sel+'</td><td>'+milkSelect(i,"milk1",r.milk1)+'</td><td>'+field("vol1","number",'min="0" step="0.1"')+'</td><td>'+milkSelect(i,"milk2",r.milk2)+'</td><td>'+field("vol2","number",'min="0" step="0.1" '+(r.mode!=="transicao"?"disabled":""))+'</td><td>'+field("interval","text",hasDiet(r)?"":'placeholder="Sem dieta" disabled')+'</td><td>'+field("note")+'</td></tr>';
+ const fieldLabels={vol1:"Volume 1 (mL)",vol2:"Volume 2 (mL)",interval:"Intervalo",note:"Observação"};
+ const field=(k,type="text",attrs="")=>'<input id="diet-'+i+'-'+k+'" type="'+type+'" aria-label="Leito '+r.bed+' · '+fieldLabels[k]+'" value="'+esc(r[k])+'" '+attrs+'>';
+ const sel='<select id="diet-'+i+'-mode" aria-label="Leito '+r.bed+' · Modalidade">'+[["unica","Dieta única"],["transicao","Transição (preparos separados)"],["alternativa","Alternativas (uma ou outra)"]].map(([v,t])=>'<option value="'+v+'" '+(r.mode===v?"selected":"")+'>'+t+'</option>').join("")+'</select>';
+ const {rowClass,status}=bedPresentation(r);
+ const identity='<input id="diet-'+i+'-rn" type="hidden" value="'+esc(r.rn)+'"><span class="diet-rn-name">'+esc(r.rn||"")+'</span><span class="diet-bed-status">'+esc(status)+'</span>';
+ return '<tr class="'+rowClass+'"><th scope="row">'+String(r.bed).padStart(2,"0")+'</th><td>'+identity+'</td><td>'+sel+'</td><td>'+milkSelect(i,"milk1",r.milk1)+'</td><td>'+field("vol1","number",'min="0" step="0.1"')+'</td><td>'+milkSelect(i,"milk2",r.milk2)+'</td><td>'+field("vol2","number",'min="0" step="0.1" '+(r.mode!=="transicao"?"disabled":""))+'</td><td>'+field("interval","text",hasDiet(r)?"":'placeholder="Sem dieta" disabled')+'</td><td>'+field("note")+'</td></tr>';
  }).join("");
  draft.rows.forEach((r,i)=>{const prefix="diet-"+i+"-";$d(prefix+"mode").addEventListener("change",()=>{read();render()});for(const key of ["milk1","vol1"]){$d(prefix+key).addEventListener("change",()=>{read();if(!hasDiet(draft.rows[i]))draft.rows[i].interval="";render()})}});
 }
@@ -182,7 +210,7 @@ window.renderDietMap=function(){
  if(!$d("diet-date")||!SESSION.authenticated)return;
  const saved=mapList().find(m=>m.date===selected());
  if(!draft||loadedUser!==SESSION.user||selected()!==draft.date||loadedMap!==JSON.stringify(saved||null)){load();return;}
- read();if(reconcileBeds())render();
+ read();if(reconcileBeds())render();else refreshBedPresentation();
 };
 window.initDietMap=function(){
  if(!$d("diet-date"))return;

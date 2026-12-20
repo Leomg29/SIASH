@@ -248,3 +248,71 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   await db.end();
  }
 });
+
+test("Chromium: diet table preserves bed identity, full name and blocked issuance on desktop and mobile",{timeout:30000},async()=>{
+ const {readFileSync}=require("node:fs");
+ const {resolve}=require("node:path");
+ const {chromium}=require("playwright");
+ const root=resolve(__dirname,"..");
+ const section=readFileSync(resolve(root,"index.html"),"utf8").match(/<section id="view-dietas"[\s\S]*?<\/section>/)[0];
+ const browser=await chromium.launch({headless:true});
+ try{
+  const page=await browser.newPage({viewport:{width:1440,height:900}});
+  await page.setContent('<div class="app-shell"><aside class="sidebar"></aside><main class="main">'+section+'</main></div>');
+  await page.addStyleTag({path:resolve(root,"styles.css")});
+  const name="SYNTHETIC — IDENTIFICAÇÃO NEONATAL EXTENSA PARA TESTE DE QUEBRA DE LINHA SEM CORTE";
+  await page.evaluate(name=>{
+   window.S={beds:Array.from({length:10},(_,i)=>({n:i+1,status:i===0?"Ocupado":i===2?"Bloqueado":"Livre",rn:i===0?name:""}))};
+   window.SESSION={authenticated:true,user:"synthetic"};
+   window.cloudStatesEqual=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+   window.syntheticWrites=0;
+   window.save=()=>{window.syntheticWrites++};
+   document.querySelector("#view-dietas").classList.remove("hidden");
+  },name);
+  await page.addScriptTag({path:resolve(root,"diet-map.js")});
+  await page.evaluate(()=>{initDietMap();renderDietMap()});
+  assert.equal(await page.locator("#diet-0-rn").inputValue(),name);
+  assert.equal(await page.locator(".diet-rn-name").first().textContent(),name);
+  assert.match(await page.locator(".diet-bed-status").nth(1).textContent(),/Livre/);
+  assert.match(await page.locator(".diet-bed-status").nth(2).textContent(),/Bloqueado/);
+  assert.equal(await page.locator("#diet-issue").isEnabled(),false);
+  assert.match(await page.locator("#diet-status").innerText(),/Emissão bloqueada/);
+  const table=page.locator(".diet-table-wrap");
+  const verifyPinned=async()=>{
+   const initial=await table.evaluate(e=>{
+    e.scrollLeft=0;e.scrollTop=0;
+    const row=e.querySelector("tbody tr");
+    const rect=el=>({left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right});
+    const name=row.querySelector(".diet-rn-name"),style=getComputedStyle(name);
+    return {bed:rect(row.children[0]),rn:rect(row.children[1]),nameFits:name.scrollHeight<=name.clientHeight+1&&name.scrollWidth<=name.clientWidth+1,wrap:style.whiteSpace,scrolls:e.scrollWidth>e.clientWidth};
+   });
+   const shifted=await table.evaluate(e=>{
+    e.scrollLeft=e.scrollWidth;e.scrollTop=e.scrollHeight;
+    const row=e.querySelector("tbody tr:last-child"),head=e.querySelector("thead tr");
+    const rect=el=>({left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right,top:el.getBoundingClientRect().top});
+    return {bed:rect(row.children[0]),rn:rect(row.children[1]),header:rect(head.children[0]),container:rect(e),observ:rect(row.lastElementChild),scrollLeft:e.scrollLeft,scrollTop:e.scrollTop};
+   });
+   assert.equal(initial.scrolls,true);
+   assert.equal(initial.nameFits,true);
+   assert.equal(initial.wrap,"normal");
+   assert.ok(shifted.scrollLeft>0&&shifted.scrollTop>0);
+   assert.ok(Math.abs(initial.bed.left-shifted.bed.left)<2);
+   assert.ok(Math.abs(initial.rn.left-shifted.rn.left)<2);
+   assert.ok(Math.abs(shifted.header.top-shifted.container.top)<3);
+   assert.ok(shifted.observ.right<=shifted.container.right+2);
+   assert.ok(shifted.observ.left>=shifted.rn.right-2);
+   assert.ok(shifted.rn.right<shifted.container.right-35);
+  };
+  await verifyPinned();
+  await page.setViewportSize({width:390,height:844});
+  await verifyPinned();
+  await page.locator(".diet-archive summary").click();
+  assert.match(await page.locator("#diet-history").innerText(),/Sem emissões arquivadas/);
+  await page.evaluate(()=>{S.beds[2].status="Livre";renderDietMap()});
+  assert.equal(await page.locator(".diet-bed-status").nth(2).textContent(),"Livre");
+  await page.evaluate(()=>{S.beds[0].episodeId="synthetic-verified-episode";renderDietMap()});
+  assert.equal(await page.locator("#diet-issue").isEnabled(),true);
+  assert.match(await page.locator("#diet-status").innerText(),/Rascunho não emitido/);
+  assert.equal(await page.evaluate(()=>syntheticWrites),0);
+ }finally{await browser.close()}
+});

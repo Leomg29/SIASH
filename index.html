@@ -222,15 +222,18 @@
 <section id="view-dietas" class="view hidden">
   <div class="hero"><div><h3>Mapa de Dietas — 24 horas</h3><p>Requisição diária para lactarista. Dietas anteriores só são reaproveitadas para a mesma internação e exigem conferência da prescrição vigente.</p></div></div>
   <article class="panel">
-    <div class="panel-head"><h3>Mapa diário</h3><span id="diet-status">Rascunho</span></div>
-    <div class="grid-2"><label>Data <input type="date" id="diet-date"></label><div><button type="button" id="diet-load">Carregar mapa</button></div></div>
+    <div class="panel-head"><h3>Mapa diário</h3><span id="diet-status" role="status" aria-live="polite">Rascunho</span></div>
+    <div class="diet-toolbar"><label for="diet-date">Data <input type="date" id="diet-date"></label><button type="button" id="diet-load" class="secondary">Carregar mapa</button></div>
     <p id="diet-source" class="muted"></p>
     <p class="muted">Transição: preparar cada fórmula separadamente, no volume prescrito. Alternativas: preparar somente uma das fórmulas, nunca somar volumes. Não há alteração automática de prescrição.</p>
-    <div class="table-wrap"><table><thead><tr><th>Leito</th><th>Identificação do RN</th><th>Modalidade</th><th>Fórmula 1</th><th>Volume 1 (mL)</th><th>Fórmula 2</th><th>Volume 2 (mL)</th><th>Intervalo</th><th>Observação</th></tr></thead><tbody id="diet-rows"></tbody></table></div>
-    <p><label>Responsável pela elaboração <input id="diet-author" type="text" maxlength="120"></label></p>
-    <p><label><input id="diet-check" type="checkbox"> Conferi os leitos, fórmulas, volumes e intervalos com a prescrição vigente antes da emissão.</label></p>
-    <div class="actions"><button type="button" id="diet-save">Salvar rascunho</button> <button type="button" id="diet-issue" class="primary">Confirmar e emitir mapa</button> <button type="button" id="diet-print">Imprimir mapa emitido</button></div>
-    <details>
+    <p id="diet-scroll-help" class="muted">Deslize a tabela para acessar todos os campos. Leito, identificação e cabeçalho permanecem visíveis.</p>
+    <div class="table-wrap diet-table-wrap" tabindex="0" role="region" aria-label="Mapa diário dos dez leitos" aria-describedby="diet-scroll-help"><table class="diet-table"><colgroup><col class="diet-col-bed"><col class="diet-col-rn"><col class="diet-col-mode"><col class="diet-col-formula"><col class="diet-col-volume"><col class="diet-col-formula"><col class="diet-col-volume"><col class="diet-col-interval"><col class="diet-col-note"></colgroup><thead><tr><th scope="col">Leito</th><th scope="col">Identificação do RN</th><th scope="col">Modalidade</th><th scope="col">Fórmula 1</th><th scope="col">Volume 1 (mL)</th><th scope="col">Fórmula 2</th><th scope="col">Volume 2 (mL)</th><th scope="col">Intervalo</th><th scope="col">Observação</th></tr></thead><tbody id="diet-rows"></tbody></table></div>
+    <div class="diet-review">
+      <label class="diet-author-label" for="diet-author">Responsável pela elaboração <input id="diet-author" type="text" maxlength="120"></label>
+      <label class="diet-check-label"><input id="diet-check" type="checkbox"> <span>Conferi os leitos, fórmulas, volumes e intervalos com a prescrição vigente antes da emissão.</span></label>
+      <div class="actions diet-actions"><button type="button" id="diet-save" class="secondary">Salvar rascunho</button> <button type="button" id="diet-issue" class="primary" aria-describedby="diet-status">Confirmar e emitir mapa</button> <button type="button" id="diet-print" class="secondary">Imprimir mapa emitido</button></div>
+    </div>
+    <details class="diet-archive">
       <summary>Emissões arquivadas da data selecionada</summary>
       <div id="diet-history"></div>
     </details>
