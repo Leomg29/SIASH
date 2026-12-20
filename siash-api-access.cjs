@@ -6,6 +6,7 @@
 module.exports = `
 DO $siash_api_access$
 DECLARE
+  target_schema name := pg_catalog.current_schema();
   target text;
   target_oid regclass;
   grantee text;
@@ -21,11 +22,11 @@ BEGIN
     'siash_census_auto_closures','siash_census_late_requests',
     'siash_census_late_events','siash_cloud_audit'
   ] LOOP
-    target_oid := pg_catalog.to_regclass(pg_catalog.format('public.%I', target));
+    target_oid := pg_catalog.to_regclass(pg_catalog.format('%I.%I', target_schema, target));
     IF target_oid IS NULL THEN
-      RAISE EXCEPTION 'Expected SIASH table public.% not found', target;
+      RAISE EXCEPTION 'Expected SIASH table %.% not found', target_schema, target;
     END IF;
-    EXECUTE pg_catalog.format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', target);
+    EXECUTE pg_catalog.format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY', target_schema, target);
     -- Do not force RLS: the existing trusted database owner continues to work
     -- through Express. No policies or grants for application users are added.
     FOR grantee IN
@@ -36,13 +37,13 @@ BEGIN
     LOOP
       grantee_sql := CASE WHEN grantee = 'PUBLIC' THEN 'PUBLIC'
                            ELSE pg_catalog.format('%I', grantee) END;
-      EXECUTE pg_catalog.format('REVOKE ALL PRIVILEGES ON TABLE public.%I FROM %s', target, grantee_sql);
+      EXECUTE pg_catalog.format('REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM %s', target_schema, target, grantee_sql);
       -- A table REVOKE does not remove separately granted column privileges.
       FOR col IN SELECT attname FROM pg_catalog.pg_attribute
         WHERE attrelid = target_oid AND attnum > 0 AND NOT attisdropped AND attacl IS NOT NULL
       LOOP
-        EXECUTE pg_catalog.format('REVOKE ALL PRIVILEGES (%I) ON TABLE public.%I FROM %s',
-                                  col.attname, target, grantee_sql);
+        EXECUTE pg_catalog.format('REVOKE ALL PRIVILEGES (%I) ON TABLE %I.%I FROM %s',
+                                  col.attname, target_schema, target, grantee_sql);
       END LOOP;
       -- Restrict only sequences owned by an allowlisted SIASH table.
       FOR seq IN SELECT n.nspname, s.relname
