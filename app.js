@@ -27,6 +27,10 @@ function cloudThreeWayMerge(base,local,server){
  function merge(b,l,r,path){
   if(eq(l,b))return structuredCloneSafe(r);
   if(eq(r,b)||eq(l,r))return structuredCloneSafe(l);
+  if(path==="dietMaps"||path==="dietMapHistory"){
+   conflicts.push({path,base:b,local:l,server:r});
+   return structuredCloneSafe(r);
+  }
   if(Array.isArray(b)&&Array.isArray(l)&&Array.isArray(r)){
    if(path==="beds"){
     const keyed=a=>a.every(x=>x&&Number.isSafeInteger(Number(x.n)))&&new Set(a.map(x=>Number(x.n))).size===a.length;
@@ -350,6 +354,15 @@ async function cloudAuthenticate(username,password,bootstrap=false){
  }
  SIASH_CLOUD.token=data.token;sessionStorage.setItem("siash_cloud_token",data.token);return data;
 }
+function applyDietEpisodeStamps(state, stamps, original=state){
+ for(const stamp of stamps||[]){
+  const bed=state.beds?.find(item=>item.n===stamp.n);
+  const sent=original.beds?.find(item=>item.n===stamp.n);
+  if(!bed||!sent||bed.status!==stamp.status||bed.rn!==stamp.rn||bed.episodeId!==sent.episodeId)continue;
+  if(stamp.episodeId)bed.episodeId=stamp.episodeId;
+  else delete bed.episodeId;
+ }
+}
 function cloudPayload(){return {state:S,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()}}
 async function parkCloudDraft(){
  const user=SESSION.user;if(!user)return false;
@@ -477,6 +490,7 @@ async function cloudLoadAfterLogin(){
      throw new Error("Migração inicial não confirmada. O rascunho local foi preservado para conciliação: "+e.message);
    }
    if(!Number.isSafeInteger(initialized.revision)||initialized.revision<1){await preserveCloudDraft("revision-unavailable");SIASH_CLOUD.conflict=true;throw new Error("Inicialização sem revisão válida. O rascunho foi preservado e a sincronização foi bloqueada.");}
+   for(const bed of S.beds||[])delete bed.episodeId;
    SIASH_CLOUD.revision=initialized.revision;cloudSetBase(S);SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=new Date().toISOString();updateCloudBadge("Dados locais migrados");loadSharedPending();return true;
  }
  return false;
@@ -548,6 +562,11 @@ function scheduleCloudSave({retry=false}={}){
      if(!currentSession())return;
      if(!Number.isSafeInteger(r.revision)||r.revision<1)throw Error("Confirmação sem revisão de servidor válida.");
      SIASH_CLOUD.revision=r.revision;
+     if(Array.isArray(r.diet_episode_stamps)&&r.diet_episode_stamps.length){
+       applyDietEpisodeStamps(S,r.diet_episode_stamps,sentState);
+       applyDietEpisodeStamps(sentState,r.diet_episode_stamps);
+       localStorage.setItem(STORE,JSON.stringify(S));
+     }
      // Incorporar metadados oficiais do servidor na base e no rascunho atual.
      // Nunca sobrescrever edições feitas durante o envio.
      if(r.bed_event_stamps){
@@ -557,7 +576,7 @@ function scheduleCloudSave({retry=false}={}){
              sentState[key][stamp.index]=stamp.event;
              if(Array.isArray(S[key])&&S[key][stamp.index]){
                const current=S[key][stamp.index],official=stamp.event;
-               const core=x=>JSON.stringify(Object.fromEntries(Object.entries(x).filter(([k])=>!["id","recordedBy","recordedAt","recordedAtSaoPaulo","timeZone"].includes(k))));
+               const core=x=>JSON.stringify(Object.fromEntries(Object.entries(x).filter(([k])=>!["id","recordedBy","recordedAt","recordedAtSaoPaulo","timeZone","episodeId"].includes(k))));
                if(core(current)===core(official))S[key][stamp.index]=official;
              }
            }
@@ -700,6 +719,7 @@ function applyReconciliationStamps(merged,base,response,user){
     const expected={...merged[key][i]};
     const fields=["id","recordedBy","recordedAt","timeZone"];
     if(group===response.bed_event_stamps)fields.push("recordedAtSaoPaulo");
+    if(key==="bedMoves"&&event.episodeId!==undefined)fields.push("episodeId");
     if(key==="shiftHistory")fields.push("closedAt");
     for(const field of fields)expected[field]=event[field];
     if(!cloudStatesEqual(expected,event))throw Error("Divergência em "+key);
@@ -951,6 +971,7 @@ async function showCloudConflictPanel(){
     try{
      const response=await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:{state:merged,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()},base_revision:remoteRevision})});
      if(SIASH_CLOUD.editGeneration!==localGeneration){await preserveCloudDraft("merge-concurrent-edit");SIASH_CLOUD.conflict=true;updateCloudBadge("Nova edição durante conciliação · rascunho protegido",true);return}
+     if(Array.isArray(response.diet_episode_stamps)&&response.diet_episode_stamps.length)applyDietEpisodeStamps(merged,response.diet_episode_stamps);
      applyReconciliationStamps(merged,remoteState,response,user);
      const confirmed=await cloudConflictRead();
      if(!isCurrent())throw Error("O rascunho mudou durante a confirmação.");
@@ -2224,7 +2245,7 @@ async function runCloudflareFallbackDiagnostic(){
    out.innerHTML=`<strong>FALHOU:</strong> ${safe(e.message||"Não foi possível concluir o diagnóstico.")}`;
  }finally{btn.disabled=false}
 }
-function renderAll(){updateCloudReview();renderClock();populateBedSelects();renderDashboard();renderShift();renderDaily();renderBeds();renderMovements();renderChecklist();renderCare();renderPicc();renderPipa();renderPending();renderIndicators();renderComparison();renderDocs();renderSettings();renderAdmin();applyPermissions()}
+function renderAll(){updateCloudReview();renderClock();populateBedSelects();renderDashboard();renderShift();renderDaily();renderBeds();renderMovements();renderChecklist();renderCare();renderPicc();renderPipa();renderPending();renderIndicators();renderComparison();renderDocs();renderSettings();renderAdmin();if(typeof renderDietMap==="function")renderDietMap();applyPermissions()}
 document.querySelectorAll(".nav-item").forEach(btn=>btn.addEventListener("click",()=>{document.querySelectorAll(".nav-item").forEach(b=>b.classList.remove("active"));btn.classList.add("active");document.querySelectorAll(".view").forEach(v=>v.classList.add("hidden"));$("view-"+btn.dataset.view).classList.remove("hidden");$("page-title").textContent=btn.textContent;renderAll();if(btn.dataset.view==="administracao")loadAdminUsers();if(btn.dataset.view==="pendencias")loadSharedPending()}))
 $("admin-user-form").addEventListener("submit",async e=>{
  e.preventDefault();
@@ -2306,7 +2327,7 @@ $("bed-grid").addEventListener("click",e=>{
  else b.activeIsolation=true;
  save();
 });
-$("bed-form").addEventListener("submit",e=>{e.preventDefault();const b=S.beds.find(x=>x.n==+$("bed-number").value);if(!b)return;const status=$("bed-status").value,rn=$("bed-rn").value.trim();if(status==="Ocupado"&&!rn)return alert("Informe o identificador não nominal do RN antes de ocupar o leito.");if(status!=="Ocupado"&&rn)return alert("Leitos livres ou bloqueados não podem manter um identificador de RN. Confira a movimentação antes de salvar.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.rn!==rn)return alert("Substituição de RN em leito ocupado bloqueada. Registre a movimentação clínica e confira a ocupação.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.profile!==$("bed-profile").value)return alert("Para mudar o perfil assistencial sem deslocar o RN, use o formulário Alterar perfil assistencial.");if(status!=="Ocupado")delete b.activeIsolation;b.status=status;b.profile=$("bed-profile").value;b.rn=rn;b.note=$("bed-note").value.trim();save()})
+$("bed-form").addEventListener("submit",e=>{e.preventDefault();const b=S.beds.find(x=>x.n==+$("bed-number").value);if(!b)return;const status=$("bed-status").value,rn=$("bed-rn").value.trim();if(status==="Ocupado"&&!rn)return alert("Informe o identificador não nominal do RN antes de ocupar o leito.");if(status!=="Ocupado"&&rn)return alert("Leitos livres ou bloqueados não podem manter um identificador de RN. Confira a movimentação antes de salvar.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.rn!==rn)return alert("Substituição de RN em leito ocupado bloqueada. Registre a movimentação clínica e confira a ocupação.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.profile!==$("bed-profile").value)return alert("Para mudar o perfil assistencial sem deslocar o RN, use o formulário Alterar perfil assistencial.");if(b.status!==status&&SESSION.authenticated&&SIASH_CLOUD.enabled&&SIASH_CLOUD.token&&(SIASH_CLOUD.syncing||cloudBaseSnapshot?.beds?.find(bed=>bed.n===b.n)?.status!==b.status))return alert("Aguarde a confirmação da ocupação atual no servidor antes de alterar novamente este leito.");if(b.status!==status)delete b.episodeId;if(status!=="Ocupado")delete b.activeIsolation;b.status=status;b.profile=$("bed-profile").value;b.rn=rn;b.note=$("bed-note").value.trim();save()})
 $("profile-form").addEventListener("submit",e=>{
  e.preventDefault();
  const n=+$("profile-bed").value,b=S.beds.find(x=>x.n===n);
@@ -2324,7 +2345,7 @@ $("profile-form").addEventListener("submit",e=>{
  save();
  alert(`Perfil do RN no Leito ${pad(n)} alterado para ${newp}. O RN permaneceu no mesmo leito.`);
 })
-$("move-bed-form").addEventListener("submit",e=>{e.preventDefault();const o=+$("move-origin").value,t=+$("move-target").value;if(!o||!t||o===t)return alert("Selecione leitos diferentes.");const a=S.beds.find(x=>x.n===o),b=S.beds.find(x=>x.n===t);if(a.status!=="Ocupado")return alert("O leito de origem precisa estar ocupado.");if(!String(a.rn||"").trim())return alert("Identifique o RN no leito de origem antes de remanejar.");if(b.status!=="Livre")return alert("O leito de destino precisa estar livre.");const rn=a.rn,profile=a.profile;if(!window.confirm(`Confirmar remanejamento físico?\nRN: ${rn}\nOrigem: leito ${pad(o)}\nDestino: leito ${pad(t)} (Livre)\nPerfil preservado: ${profile}`))return;if(a.activeIsolation)b.activeIsolation=true;else delete b.activeIsolation;delete a.activeIsolation;b.status="Ocupado";b.rn=rn;b.profile=profile;b.note=$("move-note").value.trim()||`Remanejado do leito ${o}`;a.status="Livre";a.rn="";a.note="";a.profile="Intensivo";const when=new Date().toISOString(),baseRevision=SIASH_CLOUD.revision;
+$("move-bed-form").addEventListener("submit",e=>{e.preventDefault();const o=+$("move-origin").value,t=+$("move-target").value;if(!o||!t||o===t)return alert("Selecione leitos diferentes.");const a=S.beds.find(x=>x.n===o),b=S.beds.find(x=>x.n===t);if(a.status!=="Ocupado")return alert("O leito de origem precisa estar ocupado.");if(!String(a.rn||"").trim())return alert("Identifique o RN no leito de origem antes de remanejar.");if(b.status!=="Livre")return alert("O leito de destino precisa estar livre.");const rn=a.rn,profile=a.profile;if(!window.confirm(`Confirmar remanejamento físico?\nRN: ${rn}\nOrigem: leito ${pad(o)}\nDestino: leito ${pad(t)} (Livre)\nPerfil preservado: ${profile}`))return;if(a.activeIsolation)b.activeIsolation=true;else delete b.activeIsolation;delete a.activeIsolation;if(a.episodeId)b.episodeId=a.episodeId;else delete b.episodeId;delete a.episodeId;b.status="Ocupado";b.rn=rn;b.profile=profile;b.note=$("move-note").value.trim()||`Remanejado do leito ${o}`;a.status="Livre";a.rn="";a.note="";a.profile="Intensivo";const when=new Date().toISOString(),baseRevision=SIASH_CLOUD.revision;
  S.bedMoves.push({when,baseRevision,origin:o,target:t,rn,profile,note:$("move-note").value.trim()});addBedShiftEvent({when,baseRevision,type:"Remanejamento físico de leito",bed:String(t),text:`RN remanejado fisicamente do leito ${o} para o leito ${t}, mantendo perfil ${profile}.`});$("move-note").value="";save();alert("Remanejamento físico registrado. O perfil assistencial do RN foi mantido.")})
 $("mv-type").addEventListener("change",updateMovementFields)
 $("movement-form").addEventListener("submit",e=>{e.preventDefault();S.movements.push({when:nowBR(),type:$("mv-type").value,bedtype:$("mv-bedtype").value,context:$("mv-context").disabled?"":$("mv-context").value.trim(),note:$("mv-note").value.trim()});$("mv-note").value="";save()})
@@ -2519,5 +2540,6 @@ $("doc-access-form")?.addEventListener("submit",e=>{
  const sec=securityState()||{};sec.docAccess=sec.docAccess||{};sec.docAccess[user]={sector,level};setSecurityState(sec);
  auditAdmin(`Acesso documental definido: ${user} · ${sector} · ${level}`);renderDocAccessList();showToast("Acesso documental salvo",1200);
 });
+if(typeof initDietMap==="function")initDietMap();
 renderAll();
 // v0.12.8 — base consolidada: cadastro assistido de novos documentos + conferência técnica em janela; preserva todas as regras v0.12.5.
