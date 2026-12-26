@@ -33,8 +33,8 @@ CREATE TABLE IF NOT EXISTS siash_shift_decisions (
  CHECK((status='approved')=(supplement_id IS NOT NULL)),
  FOREIGN KEY(protocol,requester) REFERENCES siash_shift_requests(protocol,requester)
 );
-CREATE OR REPLACE FUNCTION siash_shift_immutable() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $
-BEGIN RAISE EXCEPTION 'Immutable shift recovery audit'; END $$;
+CREATE OR REPLACE FUNCTION siash_shift_immutable() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $shift_guard$
+BEGIN RAISE EXCEPTION 'Immutable shift recovery audit'; END $shift_guard$;
 DO $$ DECLARE t text; api_role text; BEGIN
  FOREACH t IN ARRAY ARRAY['siash_shift_requests','siash_shift_decisions','siash_shift_revocations'] LOOP
   IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=t::regclass AND tgname='shift_no_change') THEN
