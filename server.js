@@ -206,6 +206,7 @@ async function initDb(){
     END IF;
   END $role$;`);
   await pool.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql"),"utf8"));
+  await pool.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql"),"utf8"));
 }
 const STRONG_PASSWORD=/[!@#$%^&*._-]/;
 function validNewPassword(password){return typeof password==="string"&&password.length>=10&&password.length<=128&&STRONG_PASSWORD.test(password)}
