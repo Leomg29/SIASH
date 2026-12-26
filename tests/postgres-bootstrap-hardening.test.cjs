@@ -10,7 +10,7 @@ const isolated = process.env.SIASH_BOOTSTRAP_HARDENING_CI === "1" && target && [
 test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audit controls", { skip: !isolated }, async () => {
   const root = path.resolve(__dirname, "..");
   const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
-  const accessSql = fs.readFileSync(path.join(root, "siash-api-access.cjs"), "utf8");
+  const accessSql = require(path.join(root, "siash-api-access.cjs"));
   const shiftMigration = fs.readFileSync(path.join(root, "migrations/009419_shift_recovery.sql"), "utf8");
   const dedupMigration = fs.readFileSync(path.join(root, "migrations/009420_pending_task_index_dedup.sql"), "utf8");
 
