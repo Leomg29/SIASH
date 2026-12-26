@@ -82,6 +82,7 @@ jobs:
           full_serial() {
             local file code=0 tests=0 pass=0 fail=0 skipped=0 count=0 log key n
             export LC_ALL=C
+            export SIASH_BOOTSTRAP_HARDENING_CI=1
             for file in tests/*.test.cjs; do
               count=$((count+1))
               echo "FILE $file"
@@ -100,7 +101,7 @@ jobs:
               done
             done
             printf '# files %s\n# tests %s\n# pass %s\n# fail %s\n# skipped %s\n' "$count" "$tests" "$pass" "$fail" "$skipped"
-            [ "$count" -eq 58 ] && [ "$fail" -eq 0 ] && [ "$skipped" -eq 0 ] && [ "$code" -eq 0 ]
+            [ "$count" -eq 59 ] && [ "$fail" -eq 0 ] && [ "$skipped" -eq 0 ] && [ "$code" -eq 0 ]
           }
           run_check full full_serial
           exit "$failed"
