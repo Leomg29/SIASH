@@ -88,6 +88,7 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     const sequenceAcl = await client.query("SELECT s.relname, has_sequence_privilege('anon', s.oid, 'USAGE') AS anon_usage, has_sequence_privilege('authenticated', s.oid, 'USAGE') AS authenticated_usage FROM pg_class s JOIN pg_namespace n ON n.oid=s.relnamespace WHERE n.nspname=$1 AND s.relkind='S'", [schema]);
     assert.equal(sequenceAcl.rows.length, appTables.length);
     assert.ok(sequenceAcl.rows.every(row => !row.anon_usage && !row.authenticated_usage), "API allowlist revokes sequence privileges as well");
+    await client.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
     for (const role of ["anon","authenticated"]) if (!existingRoles.has(role)) await client.query("DROP ROLE " + role);
   } finally {
     await client.query("RESET search_path");
