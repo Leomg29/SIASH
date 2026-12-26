@@ -5,7 +5,7 @@ const path = require("node:path");
 const { Pool } = require("pg");
 
 const target = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : null;
-const isolated = process.env.SIASH_ISOLATED_CI === "1" && target && ["127.0.0.1", "localhost"].includes(target.hostname);
+const isolated = process.env.SIASH_BOOTSTRAP_HARDENING_CI === "1" && target && ["127.0.0.1", "localhost"].includes(target.hostname);
 
 test("PostgreSQL bootstrap hardening is isolated, idempotent and preserves uniqueness", { skip: !isolated }, async () => {
 
