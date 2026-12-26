@@ -190,5 +190,5 @@ test('Transfere isolamento com RN sem mudar quarto privativo',()=>{
 }
 
 test("opens advanced cloud audit automatically when bed history diverges",()=>{
- assert.match(source,/if\\(advanced\\)advanced\\.open=changed\\.length>0;/);
+ assert.match(source,/if\(advanced\)advanced\.open=changed\.length>0;/);
 });
