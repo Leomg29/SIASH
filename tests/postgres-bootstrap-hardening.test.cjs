@@ -21,7 +21,7 @@ test("PostgreSQL bootstrap hardening is isolated, idempotent and preserves uniqu
     assert.match(declaration[0], /SET search_path = pg_catalog/);
   }
   assert.match(shiftMigration, /CREATE OR REPLACE FUNCTION siash_shift_immutable\\(\\)[^\\n]+SET search_path = pg_catalog/);
-  assert.doesNotMatch(server, /legacy_key\\s+TEXT\\s+UNIQUE/i);
+  assert.doesNotMatch(server, /legacy_key\s+TEXT\s+UNIQUE/i);
   assert.match(server, /CREATE UNIQUE INDEX IF NOT EXISTS siash_pending_legacy_key_unique/);
 
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
