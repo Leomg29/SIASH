@@ -22,6 +22,7 @@ test("PostgreSQL bootstrap hardening is isolated, idempotent and preserves uniqu
   assert.ok(shiftMigration.includes("CREATE OR REPLACE FUNCTION siash_shift_immutable() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $shift_guard$"));
   assert.doesNotMatch(server, /legacy_key\s+TEXT\s+UNIQUE/i);
   assert.match(server, /CREATE UNIQUE INDEX IF NOT EXISTS siash_pending_legacy_key_unique/);
+  assert.ok(server.includes("migrations/009420_pending_task_index_dedup.sql"), "startup applies the deduplication migration");
 
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   try {
