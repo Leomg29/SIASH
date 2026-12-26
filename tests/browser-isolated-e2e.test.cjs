@@ -85,6 +85,11 @@ test('Chromium real: dois plantoes, 409, resolucao e persistencia apos reload',{
   assert.equal(await day.locator('#cloud-conflict-panel').isVisible(),false);
   await day.locator('#cloud-review').click();
   await day.locator('#cloud-conflict-panel').waitFor({state:'visible',timeout:15000});
+  // Conflito de paciente: a auditoria avançada deve iniciar fechada.
+  const audit=day.locator('#cloud-technical');
+  assert.equal(await audit.evaluate(el=>el.open),false);
+  // Abrir explicitamente antes de consultar os JSONs locais e remotos.
+  await audit.locator('summary').click();
   await day.locator('#cloud-conflict-remote').filter({hasText:'RN-NOTURNO'}).waitFor();
   assert.match(await day.locator('#cloud-conflict-local').innerText(),/RN-DIURNO/);
   assert.match(await day.locator('#cloud-conflict-remote').innerText(),/RN-NOTURNO/);
