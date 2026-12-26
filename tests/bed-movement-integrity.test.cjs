@@ -188,3 +188,6 @@ test('Transfere isolamento com RN sem mudar quarto privativo',()=>{
  assert.equal(validate(a,b,7).ok,false);
 });
 }
+test("opens advanced cloud audit automatically when bed history diverges",()=>{
+ assert.match(source,/if\(advanced\)advanced\.open=changed\.length>0;/);
+});
