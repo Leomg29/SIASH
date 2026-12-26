@@ -69,6 +69,26 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     assert.deepEqual(indexes.rows.map(row => row.indexname), ["siash_pending_legacy_key_unique"]);
     await client.query("INSERT INTO siash_pending_tasks(legacy_key) VALUES('unique-key')");
     await assert.rejects(client.query("INSERT INTO siash_pending_tasks(legacy_key) VALUES('unique-key')"), error => error && error.code === "23505");
+    // Execute the real API ACL block, not only static assertions, against an isolated schema.
+    const appTables = ["siash_users","siash_state","siash_documents","siash_doc_access","siash_doc_artifacts","siash_doc_publication_audit","siash_state_history","siash_pending_tasks","siash_pending_history","siash_pipa_cancellation_audit","siash_pipa_rectification_audit","siash_daily_admission_records","siash_census_auto_closures","siash_census_late_requests","siash_census_late_events","siash_cloud_audit"];
+    const roleState = await client.query("SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated')");
+    const existingRoles = new Set(roleState.rows.map(row => row.rolname));
+    for (const role of ["anon","authenticated"]) if (!existingRoles.has(role)) await client.query("CREATE ROLE " + role);
+    for (const table of appTables) {
+      await client.query("CREATE TABLE " + table + " (id BIGSERIAL PRIMARY KEY, private_value TEXT)");
+      await client.query("GRANT ALL PRIVILEGES ON TABLE " + table + " TO PUBLIC, anon, authenticated");
+      await client.query("GRANT SELECT (private_value) ON TABLE " + table + " TO anon, authenticated");
+    }
+    await client.query("GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA " + schema + " TO PUBLIC, anon, authenticated");
+    await client.query(accessSql);
+    const acl = await client.query("SELECT c.relname, c.relrowsecurity, has_table_privilege('anon', c.oid, 'SELECT') AS anon_table, has_table_privilege('authenticated', c.oid, 'SELECT') AS authenticated_table, has_column_privilege('anon', c.oid, 'private_value', 'SELECT') AS anon_column, has_column_privilege('authenticated', c.oid, 'private_value', 'SELECT') AS authenticated_column FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname = ANY($2::text[]) ORDER BY c.relname", [schema, appTables]);
+    assert.equal(acl.rows.length, appTables.length);
+    assert.ok(acl.rows.every(row => row.relrowsecurity), "API allowlist enables RLS on every table");
+    assert.ok(acl.rows.every(row => !row.anon_table && !row.authenticated_table && !row.anon_column && !row.authenticated_column), "table and column grants are revoked");
+    const sequenceAcl = await client.query("SELECT s.relname, has_sequence_privilege('anon', s.oid, 'USAGE') AS anon_usage, has_sequence_privilege('authenticated', s.oid, 'USAGE') AS authenticated_usage FROM pg_class s JOIN pg_namespace n ON n.oid=s.relnamespace WHERE n.nspname=$1 AND s.relkind='S'", [schema]);
+    assert.equal(sequenceAcl.rows.length, appTables.length);
+    assert.ok(sequenceAcl.rows.every(row => !row.anon_usage && !row.authenticated_usage), "API allowlist revokes sequence privileges as well");
+    for (const role of ["anon","authenticated"]) if (!existingRoles.has(role)) await client.query("DROP ROLE " + role);
   } finally {
     await client.query("RESET search_path");
     await client.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
