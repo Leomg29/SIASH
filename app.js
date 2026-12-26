@@ -797,7 +797,7 @@ async function showCloudConflictPanel(){
    const changed=["profileHistory","bedMoves"].filter(key=>
      !cloudStatesEqual(local[key]||[],base?.[key]||[])&&!cloudStatesEqual(local[key]||[],remoteState[key]||[]));
    const advanced=document.getElementById("cloud-technical");
-   if(advanced)advanced.open=!changed.length;
+   if(advanced)advanced.open=changed.length>0;
    if(changed.length&&(!base||remoteRevision!==pending?.baseRevision||!cloudStatesEqual(base,remoteState))){
     const describe=(state,key)=>{
      const h=state[key]?.at(-1);
