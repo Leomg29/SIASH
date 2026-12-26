@@ -20,11 +20,11 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     assert.match(declaration[0], /SET search_path = pg_catalog/);
   }
   assert.ok(shiftMigration.includes("CREATE OR REPLACE FUNCTION siash_shift_immutable() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $shift_guard$"));
-  assert.doesNotMatch(server, /legacy_key\\s+TEXT\\s+UNIQUE/i);
+  assert.doesNotMatch(server, /legacy_key\s+TEXT\s+UNIQUE/i);
   assert.match(server, /CREATE UNIQUE INDEX IF NOT EXISTS siash_pending_legacy_key_unique/);
   assert.ok(server.includes("migrations/009419_shift_recovery.sql"), "startup applies shift recovery migration");
   assert.ok(server.includes("migrations/009420_pending_task_index_dedup.sql"), "startup applies deduplication migration");
-  assert.match(server, /\\$\\{siashApiAccessSql\\}/, "bootstrap applies the explicit API access allowlist");
+  assert.match(server, /\$\{siashApiAccessSql\}/, "bootstrap applies the explicit API access allowlist");
   assert.match(accessSql, /ENABLE ROW LEVEL SECURITY/);
   assert.match(accessSql, /REVOKE ALL PRIVILEGES ON TABLE/);
   assert.ok(!dedupMigration.includes("public.siash_pending_tasks"), "deduplication migration must honor the active search_path");
