@@ -81,7 +81,7 @@ async function initDb(){
       occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       details JSONB NOT NULL DEFAULT '{}'::jsonb
     );
-    CREATE OR REPLACE FUNCTION siash_docs_audit_no_mutation() RETURNS trigger LANGUAGE plpgsql AS $docaudit$
+    CREATE OR REPLACE FUNCTION siash_docs_audit_no_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $docaudit$
     BEGIN RAISE EXCEPTION 'Document publication audit is append-only'; END $docaudit$;
     DROP TRIGGER IF EXISTS siash_doc_publication_immutable ON siash_doc_publication_audit;
     CREATE TRIGGER siash_doc_publication_immutable BEFORE UPDATE OR DELETE ON siash_doc_publication_audit
@@ -105,7 +105,7 @@ async function initDb(){
       updated_by TEXT,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       completed_at TIMESTAMPTZ,
-      legacy_key TEXT UNIQUE
+      legacy_key TEXT
     );
     ALTER TABLE siash_pending_tasks ADD COLUMN IF NOT EXISTS legacy_key TEXT;
     CREATE UNIQUE INDEX IF NOT EXISTS siash_pending_legacy_key_unique ON siash_pending_tasks(legacy_key);
@@ -137,7 +137,7 @@ async function initDb(){
       reason TEXT NOT NULL,
       state_revision BIGINT NOT NULL
     );
-    CREATE OR REPLACE FUNCTION siash_pipa_rectification_no_mutation() RETURNS trigger LANGUAGE plpgsql AS $pipa_immutable$
+    CREATE OR REPLACE FUNCTION siash_pipa_rectification_no_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $pipa_immutable$
     BEGIN RAISE EXCEPTION 'PIPA rectification audit is append-only'; END $pipa_immutable$;
     DROP TRIGGER IF EXISTS siash_pipa_rectification_immutable ON siash_pipa_rectification_audit;
     CREATE TRIGGER siash_pipa_rectification_immutable BEFORE UPDATE OR DELETE ON siash_pipa_rectification_audit
@@ -179,7 +179,7 @@ async function initDb(){
       details JSONB NOT NULL DEFAULT '{}'::jsonb
     );
     CREATE INDEX IF NOT EXISTS siash_census_late_events_protocol_idx ON siash_census_late_events(protocol,id);
-    CREATE OR REPLACE FUNCTION siash_census_late_no_mutation() RETURNS trigger LANGUAGE plpgsql AS $late$
+    CREATE OR REPLACE FUNCTION siash_census_late_no_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $late$
     BEGIN RAISE EXCEPTION 'Clinical late census audit is append-only'; END $late$;
     DROP TRIGGER IF EXISTS siash_census_late_requests_immutable ON siash_census_late_requests;
     CREATE TRIGGER siash_census_late_requests_immutable BEFORE UPDATE OR DELETE ON siash_census_late_requests FOR EACH ROW EXECUTE FUNCTION siash_census_late_no_mutation();
