@@ -262,7 +262,24 @@ app.get("/api/health", async (req,res)=>{
 });
 
 // Prova técnica temporária: escrita/leitura em tabela TEMP, sem tocar em tabelas SIASH.
-app.post("/api/admin/postgres-write-probe",(req,res,next)=>auth(req,res,next),async(req,res)=>{
+app.post("/api/admin/postgres-write-probe",async(req,res,next)=>{
+  const h=req.headers.authorization||"";
+  const token=h.startsWith("Bearer ")?h.slice(7):"";
+  let identity;
+  try{identity=jwt.verify(token,JWT_SECRET)}
+  catch(e){return res.status(401).json({error:"Sessão inválida ou expirada."})}
+  try{
+    const role=await databaseRole(identity.u);
+    if(!role)return res.status(401).json({error:"Conta não encontrada."});
+    if(!role.enabled||!identity.jti||identity.cv!==shiftRecovery.credential(role.password_hash)||
+       (identity.sv??0)!==role.session_version||
+       (await pool.query("SELECT 1 FROM siash_shift_revocations WHERE session_id=$1",[identity.jti])).rowCount)
+      return res.status(401).json({error:"SESSION_REVOKED"});
+    if(role.reset_required)return res.status(403).json({error:"PASSWORD_CHANGE_REQUIRED"});
+    req.user={...identity,r:role.role};
+    next();
+  }catch(e){next(e)}
+},async(req,res)=>{
   if(req.user.r!=="owner")return res.status(403).json({error:"OWNER_REQUIRED"});
   const probeId=crypto.randomUUID();
   const payload="SIASH_RENDER_POSTGRES_PROBE";
