@@ -92,12 +92,15 @@ test("isolated PostgreSQL: admission, diet history, audited transfer and readmis
  let logs="";child.stdout.on("data",d=>logs+=d);child.stderr.on("data",d=>logs+=d);
  try{
   for(let i=0;i<150;i++){try{if((await fetch(origin+"/api/health")).ok)break}catch{}if(i===149||child.exitCode!==null)throw Error(logs);await delay(100)}
-  const users=["diet_api_"+Date.now(),"diet_peer_"+Date.now()],password="SyntheticDietApi!2026",headers=[];
+  const users=["diet_api_"+Date.now(),"diet_peer_"+Date.now()],supervisor="diet_supervisor_"+Date.now(),password="SyntheticDietApi!2026",headers=[];
   for(const username of users){
    await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'operational')",[username,await bcrypt.hash(password,4)]);
    const r=await fetch(origin+"/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});
    assert.equal(r.status,200);headers.push({"Content-Type":"application/json",Authorization:"Bearer "+(await r.json()).token});
   }
+  await db.query("INSERT INTO siash_users(username,password_hash,role) VALUES($1,$2,'clinical_supervisor')",[supervisor,await bcrypt.hash(password,4)]);
+  const supervisorLogin=await fetch(origin+"/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:supervisor,password})});
+  assert.equal(supervisorLogin.status,200);headers.push({"Content-Type":"application/json",Authorization:"Bearer "+(await supervisorLogin.json()).token});
   const beds=Array.from({length:10},(_,i)=>({n:i+1,isolation:i>=8,status:"Livre",profile:"Intensivo",rn:"",note:""}));
   const state={beds,shiftId:randomUUID(),shiftClosed:false,events:[],shiftEvents:[],bedMoves:[],profileHistory:[],movements:[],daily:[]};
   await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload,revision=1",[{state}]);
@@ -136,6 +139,30 @@ test("isolated PostgreSQL: admission, diet history, audited transfer and readmis
   const movedOld=structuredClone(map);movedOld.date="2026-12-21";movedOld.rows[0]={...movedOld.rows[8],bed:1};movedOld.rows[8]={...movedOld.rows[1],bed:9};
   await submit(s=>s.dietMaps.push(movedOld),422,"DIET_EPISODE_CHANGED");
   const after=await get();assert.equal(after.revision,central.revision);assert.deepEqual(after.payload.state.dietMapHistory,[issued]);
+  // Audited manual confirmation of two synthetic legacy admissions, by both permitted roles.
+  await db.query("UPDATE siash_state SET payload=jsonb_set(jsonb_set(payload,'{state,beds,6}',jsonb_build_object('n',7,'status','Ocupado','rn','LEGACY-SYNTH-7','profile','Intermediário')), '{state,beds,9}', jsonb_build_object('n',10,'status','Ocupado','rn','LEGACY-SYNTH-10','profile','Intensivo')), revision=revision+1 WHERE id=1");
+  central=await get();
+  const confirmLegacy=async(bed_number,rn_identifier,reason,userIndex)=>{
+   const response=await fetch(origin+"/api/diet/episodes/confirm",{method:"POST",headers:headers[userIndex],body:JSON.stringify({bed_number,rn_identifier,reason,base_revision:central.revision})});
+   return {status:response.status,body:await response.json()};
+  };
+  const operationalConfirmation=await confirmLegacy(7,"LEGACY-SYNTH-7","Conferido no censo e registro assistencial vigente.",0);
+  assert.equal(operationalConfirmation.status,200,JSON.stringify(operationalConfirmation.body));
+  assert.equal(operationalConfirmation.body.confirmed_by,users[0]);
+  central=await get();
+  const supervisorConfirmation=await confirmLegacy(10,"LEGACY-SYNTH-10","Conferido no censo e registro assistencial vigente.",2);
+  assert.equal(supervisorConfirmation.status,200,JSON.stringify(supervisorConfirmation.body));
+  assert.equal(supervisorConfirmation.body.confirmed_by,supervisor);
+  central=await get();
+  assert.match(central.payload.state.beds[6].episodeId,/^[0-9a-f-]{36}$/);
+  assert.match(central.payload.state.beds[9].episodeId,/^[0-9a-f-]{36}$/);
+  const auditRows=await db.query("SELECT username,bed_number,rn_identifier,reason,state_revision FROM siash_diet_episode_confirmations ORDER BY bed_number");
+  assert.equal(auditRows.rowCount,2);
+  assert.deepEqual(auditRows.rows.map(row=>row.bed_number),[7,10]);
+  assert.deepEqual(auditRows.rows.map(row=>row.username),[users[0],supervisor]);
+  await assert.rejects(db.query("UPDATE siash_diet_episode_confirmations SET reason='alterado'"),/append-only/i);
+  await assert.rejects(db.query("DELETE FROM siash_diet_episode_confirmations"),/append-only/i);
+
  }finally{if(child.exitCode===null){const ended=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await ended;}await db.end();}
 });
 
