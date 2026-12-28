@@ -33,7 +33,7 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
   assert.match(server, /CREATE UNIQUE INDEX IF NOT EXISTS siash_pending_legacy_key_unique/);
   assert.ok(server.includes("migrations/009419_shift_recovery.sql"), "startup applies shift recovery migration");
   assert.ok(server.includes("migrations/009420_pending_task_index_dedup.sql"), "startup applies deduplication migration");
-  assert.match(server, /\$\{siashApiAccessSql\}/, "bootstrap applies the explicit API access allowlist");
+  assert.ok(bootstrapSource.includes("await client.query(siashApiAccessSql);"), "bootstrap applies the explicit API access allowlist after all migrations");
   assert.match(accessSql, /ENABLE ROW LEVEL SECURITY/);
   assert.match(accessSql, /REVOKE ALL PRIVILEGES ON TABLE/);
   assert.ok(!dedupMigration.includes("public.siash_pending_tasks"), "deduplication migration must honor the active search_path");
