@@ -75,7 +75,7 @@ test("diet issue needs an explicit interval, unique episode and open shift",()=>
  assert.equal(validate({beds,shiftClosed:true},{beds,dietMaps:[map]},"synthetic"),"DIET_SHIFT_CLOSED");
  const ambiguous=[...beds,{n:2,rn:"SYNTH2",status:"Ocupado",episodeId:"episode"}];
  assert.equal(validate({beds:ambiguous},{beds:ambiguous,dietMaps:[map]},"synthetic"),"DIET_OCCUPANCY_AMBIGUOUS");
- map.rows[0].milk2="Pregomim";
+ map.rows[0].milk2="Pregomin";
  assert.equal(validate({beds},{beds,dietMaps:[map]},"synthetic"),"DIET_INVALID_PRESCRIPTION");
 });
 
