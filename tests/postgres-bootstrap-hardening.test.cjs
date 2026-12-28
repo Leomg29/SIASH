@@ -135,7 +135,8 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     assert.ok(acl.rows.every(row => row.relrowsecurity), "API allowlist enables RLS on every table");
     assert.ok(acl.rows.every(row => !row.anon_table && !row.authenticated_table && !row.anon_column && !row.authenticated_column), "table and column grants are revoked");
     const sequenceAcl = await client.query("SELECT s.relname, has_sequence_privilege('anon', s.oid, 'USAGE') AS anon_usage, has_sequence_privilege('authenticated', s.oid, 'USAGE') AS authenticated_usage FROM pg_class s JOIN pg_namespace n ON n.oid=s.relnamespace WHERE n.nspname=$1 AND s.relkind='S'", [schema]);
-    assert.ok(sequenceAcl.rows.length >= appTables.length - 1);
+    // siash_users and the UUID-based confirmation audit intentionally have no owned sequences.
+    assert.ok(sequenceAcl.rows.length >= appTables.length - 2);
     assert.ok(sequenceAcl.rows.every(row => !row.anon_usage && !row.authenticated_usage), "API allowlist revokes sequence privileges as well");
     await client.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
     for (const role of ["anon","authenticated"]) if (!existingRoles.has(role)) await client.query("DROP ROLE " + role);
