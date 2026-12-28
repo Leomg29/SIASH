@@ -32,6 +32,7 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   const client = await pool.connect();
   const schema = "siash_bootstrap_hardening_ci";
+  const invalidSchema = "siash_bootstrap_invalid_index_ci";
   try {
     await client.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
     await client.query("CREATE SCHEMA " + schema);
@@ -69,6 +70,16 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     assert.deepEqual(indexes.rows.map(row => row.indexname), ["siash_pending_legacy_key_unique"]);
     await client.query("INSERT INTO siash_pending_tasks(legacy_key) VALUES('unique-key')");
     await assert.rejects(client.query("INSERT INTO siash_pending_tasks(legacy_key) VALUES('unique-key')"), error => error && error.code === "23505");
+    // A same-named but incorrect index must not replace the UNIQUE constraint.
+    await client.query("CREATE SCHEMA " + invalidSchema);
+    await client.query("SET search_path TO " + invalidSchema);
+    await client.query("CREATE TABLE siash_pending_tasks (id BIGSERIAL PRIMARY KEY, legacy_key TEXT UNIQUE, note TEXT)");
+    await client.query("CREATE INDEX siash_pending_legacy_key_unique ON siash_pending_tasks(note)");
+    await assert.rejects(client.query(dedupMigration), /Expected valid UNIQUE index/);
+    const retainedConstraint = await client.query("SELECT 1 FROM pg_constraint WHERE conrelid='siash_pending_tasks'::regclass AND conname='siash_pending_tasks_legacy_key_key'");
+    assert.equal(retainedConstraint.rowCount, 1, "invalid replacement index must leave original uniqueness constraint intact");
+    await client.query("DROP SCHEMA " + invalidSchema + " CASCADE");
+    await client.query("SET search_path TO " + schema);
     // Execute the real API ACL block, not only static assertions, against an isolated schema.
     const appTables = ["siash_users","siash_state","siash_documents","siash_doc_access","siash_doc_artifacts","siash_doc_publication_audit","siash_state_history","siash_pending_tasks","siash_pending_history","siash_pipa_cancellation_audit","siash_pipa_rectification_audit","siash_daily_admission_records","siash_census_auto_closures","siash_census_late_requests","siash_census_late_events","siash_cloud_audit"];
     const roleState = await client.query("SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated')");
@@ -93,6 +104,7 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     for (const role of ["anon","authenticated"]) if (!existingRoles.has(role)) await client.query("DROP ROLE " + role);
   } finally {
     await client.query("RESET search_path");
+    await client.query("DROP SCHEMA IF EXISTS " + invalidSchema + " CASCADE");
     await client.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
     client.release();
     await pool.end();
