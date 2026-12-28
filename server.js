@@ -9,6 +9,7 @@ const fs = require("fs");
 const crypto=require("node:crypto");
 const docsGuard=require("./docs-governance-integrity.cjs");
 const siashApiAccessSql=require("./siash-api-access.cjs");
+const withPgBootstrapTransaction=require("./postgres-bootstrap-transaction.cjs");
 const os = require("os");
 const { execFile } = require("child_process");
 const { promisify, isDeepStrictEqual } = require("util");
@@ -31,7 +32,8 @@ app.use(express.raw({ type: "application/octet-stream", limit: "40mb" }));
 
 const shiftRecovery=require("./shift-recovery.cjs")(JWT_SECRET);
 async function initDb(){
-  await pool.query(`
+  await withPgBootstrapTransaction(pool, async client => {
+    await client.query(`
     CREATE TABLE IF NOT EXISTS siash_users(
       username TEXT PRIMARY KEY,
       password_hash TEXT NOT NULL,
@@ -194,7 +196,7 @@ async function initDb(){
     );
     ${siashApiAccessSql}
   `);
-  await pool.query(`DO $role$ DECLARE item record; BEGIN
+    await client.query(`DO $role$ DECLARE item record; BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='siash_users'::regclass
       AND conname='siash_users_role_check'
       AND pg_get_constraintdef(oid) LIKE '%clinical_supervisor%') THEN
@@ -205,8 +207,9 @@ async function initDb(){
         CHECK(role IN ('owner','operational','clinical_supervisor'));
     END IF;
   END $role$;`);
-  await pool.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql"),"utf8"));
-  await pool.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql"),"utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql"),"utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql"),"utf8"));
+  });
 }
 const STRONG_PASSWORD=/[!@#$%^&*._-]/;
 function validNewPassword(password){return typeof password==="string"&&password.length>=10&&password.length<=128&&STRONG_PASSWORD.test(password)}
