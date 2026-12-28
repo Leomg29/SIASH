@@ -131,7 +131,7 @@ test("PostgreSQL bootstrap transaction rolls back DDL and serializes concurrent 
     assert.equal(rolledBack.rows[0].relation, null, "DDL and data from a failed bootstrap must roll back together");
 
     const increment = () => withPgBootstrapTransaction(pool, async client => {
-      const current = await client.query("SELECT value FROM " + schema + ".bootstrap_counter WHERE id=1 FOR UPDATE");
+      const current = await client.query("SELECT value FROM " + schema + ".bootstrap_counter WHERE id=1");
       await client.query("SELECT pg_sleep(0.15)");
       await client.query("UPDATE " + schema + ".bootstrap_counter SET value=$1 WHERE id=1", [current.rows[0].value + 1]);
     });
