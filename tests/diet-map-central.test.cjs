@@ -62,7 +62,7 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   await first.locator("#diet-0-milk1").selectOption("LHP");
   await first.locator("#diet-0-vol1").fill("20");
   await first.locator("#diet-0-vol1").dispatchEvent("change");
-  await first.locator("#diet-0-milk2").selectOption("Pregomim");
+  await first.locator("#diet-0-milk2").selectOption("Pregomin");
   await first.locator("#diet-0-interval").fill("3/3 h");
   await first.locator("#diet-author").fill("Responsável sintético");
   await first.locator("#diet-check").check();
@@ -80,7 +80,7 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   await second.locator("#diet-print").click();
   await second.waitForFunction(()=>Boolean(window.syntheticPrint));
   const print=await second.evaluate(()=>window.syntheticPrint);
-  assert.match(print,/LHP \/ Pregomim — 20 mL/);
+  assert.match(print,/LHP \/ Pregomin — 20 mL/);
   assert.match(print,/Validade: 24 horas/);
   const stored=(await db.query("SELECT payload->'state'->'dietMaps'->0 AS map FROM siash_state WHERE id=1")).rows[0].map;
   assert.equal(stored.issuedBy,users[0]);
