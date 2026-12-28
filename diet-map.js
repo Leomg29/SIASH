@@ -78,7 +78,10 @@ function validate(){
  if(!draft.author)return "Informe o responsável pela elaboração.";
  if(!draft.checked)return "Confirme a conferência com a prescrição vigente.";
  for(const r of draft.rows){
-  if(!r.rn)continue;
+  if(!r.rn){
+   if([r.milk1,r.vol1,r.milk2,r.vol2].some(value=>String(value||"").trim()))return "Leito "+r.bed+": não informe fórmula ou volume sem identificação de RN.";
+   continue;
+  }
   if(!r.milk1&&!r.vol1&&!r.milk2&&!r.vol2)continue; // RN sem dieta registrada
   const a=Number(r.vol1),b=Number(r.vol2);
   if(!r.milk1||!r.vol1||!Number.isFinite(a)||a<=0)return "Leito "+r.bed+": informe primeira fórmula e volume válido.";
