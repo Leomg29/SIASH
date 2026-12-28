@@ -262,7 +262,7 @@ app.get("/api/health", async (req,res)=>{
 });
 
 // Prova técnica temporária: escrita/leitura em tabela TEMP, sem tocar em tabelas SIASH.
-app.post("/api/admin/postgres-write-probe",auth,async(req,res)=>{
+app.post("/api/admin/postgres-write-probe",(req,res,next)=>auth(req,res,next),async(req,res)=>{
   if(req.user.r!=="owner")return res.status(403).json({error:"OWNER_REQUIRED"});
   const probeId=crypto.randomUUID();
   const payload="SIASH_RENDER_POSTGRES_PROBE";
