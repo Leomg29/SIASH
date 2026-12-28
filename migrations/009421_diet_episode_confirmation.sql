@@ -25,6 +25,11 @@ DROP TRIGGER IF EXISTS siash_diet_episode_confirmation_immutable
 CREATE TRIGGER siash_diet_episode_confirmation_immutable
  BEFORE UPDATE OR DELETE ON siash_diet_episode_confirmations
  FOR EACH ROW EXECUTE FUNCTION siash_diet_episode_confirmation_no_mutation();
+DROP TRIGGER IF EXISTS siash_diet_episode_confirmation_no_truncate
+ ON siash_diet_episode_confirmations;
+CREATE TRIGGER siash_diet_episode_confirmation_no_truncate
+ BEFORE TRUNCATE ON siash_diet_episode_confirmations
+ FOR EACH STATEMENT EXECUTE FUNCTION siash_diet_episode_confirmation_no_mutation();
 ALTER TABLE siash_diet_episode_confirmations ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON siash_diet_episode_confirmations FROM PUBLIC;
 DO $diet_episode_acl$
