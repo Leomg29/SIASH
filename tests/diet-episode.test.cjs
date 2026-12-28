@@ -138,3 +138,16 @@ test("isolated PostgreSQL: admission, diet history, audited transfer and readmis
   const after=await get();assert.equal(after.revision,central.revision);assert.deepEqual(after.payload.state.dietMapHistory,[issued]);
  }finally{if(child.exitCode===null){const ended=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await ended;}await db.end();}
 });
+
+
+test("client diet validation rejects formula or volume on an unoccupied bed",()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const source=fs.readFileSync(require("node:path").join(__dirname,"../diet-map.js"),"utf8");
+ const start=source.indexOf("function validate(){"),end=source.indexOf("function hasDiet(",start);
+ assert.ok(start>=0&&end>start);
+ const validate=vm.runInNewContext(source.slice(start,end)+";validate",{
+  draft:{rows:[{bed:1,rn:"",episodeId:null,milk1:"Neocate",vol1:"20",milk2:"",vol2:"",interval:"",note:""}],author:"Synthetic",checked:true},
+  S:{beds:[]},occupied:()=>false
+ });
+ assert.match(validate(),/Leito 1: não informe fórmula ou volume sem identificação de RN/);
+});
