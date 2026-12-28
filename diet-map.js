@@ -4,7 +4,7 @@ const $d=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const dateNow=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
 const emptyRow=(n,rn="",episodeId=null)=>({bed:n,rn,episodeId,mode:"unica",milk1:"",vol1:"",milk2:"",vol2:"",interval:"",note:""});
-const MILK_OPTIONS=["Neocate","Pregomim","Aptamil Pré","Aptamil 1","LHP"];
+const MILK_OPTIONS=["Neocate","Pregomin","Aptamil Pré","Aptamil 1","LHP"];
 const milkSelect=(i,k,value)=>{
  const current=String(value||"").trim();
  const options=current&&!MILK_OPTIONS.includes(current)?[current,...MILK_OPTIONS]:MILK_OPTIONS;
