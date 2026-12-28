@@ -170,9 +170,9 @@ async function confirmLegacyEpisode(){
   cloudSetBase(S);localStorage.setItem(STORE,JSON.stringify(S));
   SIASH_CLOUD.lastSync=result.updated_at||result.confirmed_at;SIASH_CLOUD.conflict=false;
   if(reason)reason.value="";
-  if(status)status.textContent="Internação confirmada e auditada por "+result.confirmed_by+"; revisão "+result.revision+".";
   renderLegacyConfirmation();render();
   if(typeof renderBeds==="function")renderBeds();
+  if(status)status.textContent="Internação confirmada e auditada por "+result.confirmed_by+"; revisão "+result.revision+".";
   if(typeof updateCloudBadge==="function")updateCloudBadge("Sincronizado");
  }catch(error){
   if(status)status.textContent=error.message||"Falha na confirmação. Não repita antes de consultar o estado central.";
@@ -180,9 +180,26 @@ async function confirmLegacyEpisode(){
   renderLegacyConfirmation();
  }finally{button.disabled=false;renderLegacyConfirmation();}
 }
+let legacyAuditUser=null,legacyAuditLoading=false;
+async function loadLegacyConfirmationHistory(){
+ const target=$d("diet-legacy-history");
+ if(!target||!SESSION.authenticated||!["operational","clinical_supervisor"].includes(SESSION.role))return;
+ if(legacyAuditUser===SESSION.user||legacyAuditLoading)return;
+ legacyAuditLoading=true;legacyAuditUser=SESSION.user;target.textContent="Consultando histórico auditado…";
+ try{
+  const result=await cloudJson("/api/diet/episodes/confirmations");
+  if(!Array.isArray(result.events))throw Error("Histórico inválido.");
+  target.innerHTML=result.events.length?'<strong>Confirmações registradas (mais recentes primeiro)</strong><ul>'+result.events.map(event=>{
+   const date=event.confirmed_at?new Date(event.confirmed_at).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"}):"Horário indisponível";
+   return "<li>"+esc(date)+" · Leito "+esc(event.bed_number)+" · "+esc(event.rn_identifier)+" · "+esc(event.username)+" · "+esc(event.reason)+"</li>";
+  }).join("")+"</ul>":"Nenhuma confirmação auditada registrada.";
+ }catch(error){legacyAuditUser=null;target.textContent="Não foi possível consultar o histórico de confirmações. "+(error.message||"");}
+ finally{legacyAuditLoading=false;}
+}
 function render(){
  if(!$d("diet-rows")||!draft)return;
  renderLegacyConfirmation();
+ loadLegacyConfirmationHistory();
  renderHistory();
  $d("diet-source").textContent=draft.source?"Rascunho baseado no mapa emitido de "+draft.source+"; confira todas as prescrições.":"Mapa novo; confira todas as prescrições.";
  $d("diet-author").value=draft.author||"";
