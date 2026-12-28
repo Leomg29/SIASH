@@ -15,6 +15,7 @@ async function withPgBootstrapTransaction(pool, runSteps, options = {}) {
 
   const client = await pool.connect();
   let transactionOpen = false;
+  let releaseError;
   try {
     await client.query("BEGIN");
     transactionOpen = true;
@@ -28,13 +29,13 @@ async function withPgBootstrapTransaction(pool, runSteps, options = {}) {
       try {
         await client.query("ROLLBACK");
       } catch (rollbackError) {
-        // Preserve the original bootstrap failure; pg will discard broken clients.
-        error.rollbackError = rollbackError;
+        // Preserve the original bootstrap failure and discard a client that could not roll back.
+        releaseError = rollbackError;
       }
     }
     throw error;
   } finally {
-    client.release();
+    client.release(releaseError);
   }
 }
 
