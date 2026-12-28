@@ -194,7 +194,6 @@ async function initDb(){
       action TEXT NOT NULL,
       details JSONB
     );
-    ${siashApiAccessSql}
   `);
     await client.query(`DO $role$ DECLARE item record; BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='siash_users'::regclass
@@ -210,6 +209,7 @@ async function initDb(){
     await client.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql"),"utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql"),"utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,"migrations/009421_diet_episode_confirmation.sql"),"utf8"));
+    await client.query(siashApiAccessSql);
   });
 }
 const STRONG_PASSWORD=/[!@#$%^&*._-]/;
