@@ -138,7 +138,7 @@ function renderLegacyConfirmation(){
  const synchronized=typeof SIASH_CLOUD!=="undefined"&&SIASH_CLOUD.enabled&&SIASH_CLOUD.token&&!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&!cloudPending()&&
   Number.isSafeInteger(SIASH_CLOUD.revision)&&cloudBaseUser===SESSION.user&&cloudStatesEqual(S,cloudBaseSnapshot);
  button.disabled=!roleAllowed||!chosen||!synchronized;
- if(status&&!roleAllowed)status.textContent="Ação disponível apenas para enfermeiros assistenciais (perfil operacional) e supervisores clínicos.";
+ if(status&&!roleAllowed)status.textContent="Ação disponível apenas para usuários com perfil operacional e supervisores clínicos.";
  else if(status&&!synchronized)status.textContent="Confirmação bloqueada: sincronize e confira a revisão do servidor antes de continuar.";
  else if(status&&eligible.length===0)status.textContent="Não há leitos ocupados sem identidade de internação pendente.";
  else if(status)status.textContent="Conferência manual necessária. A ação não altera prescrição ou datas clínicas.";
