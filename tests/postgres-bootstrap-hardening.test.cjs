@@ -94,6 +94,11 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
       [schema]
     );
     assert.deepEqual(episodeFunction.rows[0].proconfig,["search_path=pg_catalog"]);
+    await client.query("INSERT INTO siash_users(username) VALUES('diet-audit-fixture')");
+    await client.query(
+      "INSERT INTO siash_diet_episode_confirmations(id,episode_id,username,bed_number,rn_identifier,reason,state_revision,bed_before,bed_after) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+      ["00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","diet-audit-fixture",1,"RN-SYNTH","Conferência sintética para teste de imutabilidade.",2,{n:1,status:"Ocupado",rn:"RN-SYNTH"},{n:1,status:"Ocupado",rn:"RN-SYNTH",episodeId:"00000000-0000-4000-8000-000000000002"}]
+    );
     await assert.rejects(client.query("UPDATE siash_diet_episode_confirmations SET reason='alterado'"),/append-only/i);
     await assert.rejects(client.query("DELETE FROM siash_diet_episode_confirmations"),/append-only/i);
     await assert.rejects(client.query("TRUNCATE siash_diet_episode_confirmations"),/append-only/i);
