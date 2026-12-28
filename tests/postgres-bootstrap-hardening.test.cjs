@@ -11,6 +11,13 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
   const root = path.resolve(__dirname, "..");
   const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
   const accessSql = require(path.join(root, "siash-api-access.cjs"));
+  const bootstrapStart = server.indexOf("async function initDb()");
+  const bootstrapEnd = server.indexOf("const STRONG_PASSWORD", bootstrapStart);
+  const bootstrapSource = server.slice(bootstrapStart, bootstrapEnd);
+  assert.match(bootstrapSource, /withPgBootstrapTransaction\\(pool, async client =>/);
+  assert.doesNotMatch(bootstrapSource, /pool\\.query\\(/, "all bootstrap DDL must use the same checked-out client");
+  assert.match(bootstrapSource, /await client\\.query\\(fs\\.readFileSync\\(path\\.join\\(__dirname,\\s*"migrations\\/009419_shift_recovery\\.sql"/);
+  assert.match(bootstrapSource, /await client\\.query\\(fs\\.readFileSync\\(path\\.join\\(__dirname,\\s*"migrations\\/009420_pending_task_index_dedup\\.sql"/);
   const shiftMigration = fs.readFileSync(path.join(root, "migrations/009419_shift_recovery.sql"), "utf8");
   const dedupMigration = fs.readFileSync(path.join(root, "migrations/009420_pending_task_index_dedup.sql"), "utf8");
 
