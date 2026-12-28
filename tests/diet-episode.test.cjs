@@ -162,6 +162,7 @@ test("isolated PostgreSQL: admission, diet history, audited transfer and readmis
   assert.deepEqual(auditRows.rows.map(row=>row.username),[users[0],supervisor]);
   await assert.rejects(db.query("UPDATE siash_diet_episode_confirmations SET reason='alterado'"),/append-only/i);
   await assert.rejects(db.query("DELETE FROM siash_diet_episode_confirmations"),/append-only/i);
+  await assert.rejects(db.query("TRUNCATE siash_diet_episode_confirmations"),/append-only/i);
 
  }finally{if(child.exitCode===null){const ended=new Promise(resolve=>child.once("exit",resolve));child.kill("SIGTERM");await ended;}await db.end();}
 });
