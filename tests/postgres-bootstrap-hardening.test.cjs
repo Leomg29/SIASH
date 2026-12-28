@@ -14,10 +14,10 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
   const bootstrapStart = server.indexOf("async function initDb()");
   const bootstrapEnd = server.indexOf("const STRONG_PASSWORD", bootstrapStart);
   const bootstrapSource = server.slice(bootstrapStart, bootstrapEnd);
-  assert.match(bootstrapSource, /withPgBootstrapTransaction\\(pool, async client =>/);
-  assert.doesNotMatch(bootstrapSource, /pool\\.query\\(/, "all bootstrap DDL must use the same checked-out client");
-  assert.match(bootstrapSource, /await client\\.query\\(fs\\.readFileSync\\(path\\.join\\(__dirname,\\s*"migrations\\/009419_shift_recovery\\.sql"/);
-  assert.match(bootstrapSource, /await client\\.query\\(fs\\.readFileSync\\(path\\.join\\(__dirname,\\s*"migrations\\/009420_pending_task_index_dedup\\.sql"/);
+  assert.ok(bootstrapSource.includes("withPgBootstrapTransaction(pool, async client =>"));
+  assert.doesNotMatch(bootstrapSource, /pool\.query\(/, "all bootstrap DDL must use the same checked-out client");
+  assert.ok(bootstrapSource.includes('await client.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql")'));
+  assert.ok(bootstrapSource.includes('await client.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql")'));
   const shiftMigration = fs.readFileSync(path.join(root, "migrations/009419_shift_recovery.sql"), "utf8");
   const dedupMigration = fs.readFileSync(path.join(root, "migrations/009420_pending_task_index_dedup.sql"), "utf8");
 
