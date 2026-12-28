@@ -11,7 +11,7 @@ async function withPgBootstrapTransaction(pool, runSteps, options = {}) {
   if (!pool || typeof pool.connect !== "function") throw new TypeError("A PostgreSQL pool is required");
   if (typeof runSteps !== "function") throw new TypeError("Bootstrap steps must be a function");
   const lockKey = options.lockKey ?? DEFAULT_BOOTSTRAP_LOCK_KEY;
-  if (!/^-?\\d+$/.test(String(lockKey))) throw new TypeError("Advisory lock key must be an integer");
+  if (!/^-?\d+$/.test(String(lockKey))) throw new TypeError("Advisory lock key must be an integer");
 
   const client = await pool.connect();
   let transactionOpen = false;
