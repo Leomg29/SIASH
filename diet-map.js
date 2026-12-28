@@ -135,7 +135,7 @@ function renderLegacyConfirmation(){
  const chosen=eligible.find(b=>String(b.n)===select.value);
  rn.value=chosen?String(chosen.rn).trim():"";
  const roleAllowed=["operational","clinical_supervisor"].includes(SESSION.role);
- const synchronized=SIASH_CLOUD.enabled&&SIASH_CLOUD.token&&!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&!cloudPending()&&
+ const synchronized=typeof SIASH_CLOUD!=="undefined"&&SIASH_CLOUD.enabled&&SIASH_CLOUD.token&&!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&!cloudPending()&&
   Number.isSafeInteger(SIASH_CLOUD.revision)&&cloudBaseUser===SESSION.user&&cloudStatesEqual(S,cloudBaseSnapshot);
  button.disabled=!roleAllowed||!chosen||!synchronized;
  if(status&&!roleAllowed)status.textContent="Ação disponível apenas para enfermeiros assistenciais (perfil operacional) e supervisores clínicos.";
