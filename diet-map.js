@@ -170,7 +170,7 @@ async function confirmLegacyEpisode(){
   cloudSetBase(S);localStorage.setItem(STORE,JSON.stringify(S));
   SIASH_CLOUD.lastSync=result.updated_at||result.confirmed_at;SIASH_CLOUD.conflict=false;
   if(reason)reason.value="";
-  renderLegacyConfirmation();render();
+  load();
   if(typeof renderBeds==="function")renderBeds();
   if(status)status.textContent="Internação confirmada e auditada por "+result.confirmed_by+"; revisão "+result.revision+".";
   if(typeof updateCloudBadge==="function")updateCloudBadge("Sincronizado");
