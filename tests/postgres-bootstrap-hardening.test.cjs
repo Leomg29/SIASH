@@ -110,3 +110,37 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     await pool.end();
   }
 });
+
+test("PostgreSQL bootstrap transaction rolls back DDL and serializes concurrent startups", { skip: !isolated }, async () => {
+  const withPgBootstrapTransaction = require("../postgres-bootstrap-transaction.cjs");
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  const schema = "siash_bootstrap_transaction_ci";
+  const setup = await pool.connect();
+  try {
+    await setup.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+    await setup.query("CREATE SCHEMA " + schema);
+    await setup.query("CREATE TABLE " + schema + ".bootstrap_counter (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)");
+    await setup.query("INSERT INTO " + schema + ".bootstrap_counter(id,value) VALUES(1,0)");
+
+    await assert.rejects(withPgBootstrapTransaction(pool, async client => {
+      await client.query("CREATE TABLE " + schema + ".rollback_probe (id INTEGER PRIMARY KEY)");
+      await client.query("INSERT INTO " + schema + ".rollback_probe(id) VALUES(1)");
+      throw new Error("forced-bootstrap-failure");
+    }), /forced-bootstrap-failure/);
+    const rolledBack = await setup.query("SELECT to_regclass($1) AS relation", [schema + ".rollback_probe"]);
+    assert.equal(rolledBack.rows[0].relation, null, "DDL and data from a failed bootstrap must roll back together");
+
+    const increment = () => withPgBootstrapTransaction(pool, async client => {
+      const current = await client.query("SELECT value FROM " + schema + ".bootstrap_counter WHERE id=1 FOR UPDATE");
+      await client.query("SELECT pg_sleep(0.15)");
+      await client.query("UPDATE " + schema + ".bootstrap_counter SET value=$1 WHERE id=1", [current.rows[0].value + 1]);
+    });
+    await Promise.all([increment(), increment()]);
+    const finalValue = await setup.query("SELECT value FROM " + schema + ".bootstrap_counter WHERE id=1");
+    assert.equal(finalValue.rows[0].value, 2, "concurrent bootstrap transactions must serialize without lost updates");
+  } finally {
+    await setup.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+    setup.release();
+    await pool.end();
+  }
+});
