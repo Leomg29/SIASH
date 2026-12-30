@@ -85,7 +85,7 @@ test("clinical bed events carry the trusted episode identity when available",()=
  before.state.beds[4]={...before.state.beds[4],status:"Ocupado",rn:"RN-SYNTH",profile:"Intermediário",episodeId:"123e4567-e89b-42d3-a456-426614174000"};
  const moved=structuredClone(before),when="2026-12-30T12:00:00.000Z",baseRevision=12;
  moved.state.beds[4]={...moved.state.beds[4],status:"Livre",rn:"",profile:"Intensivo"};delete moved.state.beds[4].episodeId;
- moved.state.beds[5]={...moved.state.beds[5],status:"Ocupado",rn:"RN-SYNTH",profile:"Intermediário",episodeId:"123e4567-e89b-42d3-a456-426614174000"};
+ moved.state.beds[5]={...moved.state.beds[5],status:"Ocupado",rn:"RN-SYNTH",profile:"Intermediário",note:"Remanejado do leito 5",episodeId:"123e4567-e89b-42d3-a456-426614174000"};
  moved.state.bedMoves.push({when,baseRevision,origin:5,target:6,rn:"RN-SYNTH",profile:"Intermediário",note:"",episodeId:"123e4567-e89b-42d3-a456-426614174000"});
  const event={when,baseRevision,bed:"6",type:"Remanejamento físico de leito",text:"RN remanejado fisicamente do leito 5 para o leito 6, mantendo perfil Intermediário."};
  moved.state.events.push(event);moved.state.shiftEvents.push({...event,shiftId:"s"});
