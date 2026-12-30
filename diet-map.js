@@ -231,10 +231,22 @@ async function confirmLegacyEpisode(){
    throw Error("A confirmação foi registrada, mas o estado local mudou durante a operação. Consulte o servidor antes de continuar.");
   }
   live.episodeId=result.episode_id;SIASH_CLOUD.revision=result.revision;
-  cloudSetBase(S);localStorage.setItem(STORE,JSON.stringify(S));
+  cloudSetBase(S);
+  // Attach the server-confirmed episode to the matching provisional row without
+  // discarding its diet fields. Never rewrite an already-issued map in place.
+  const provisionalName=String(bed.rn).trim();
+  const draftRow=draft?.rows?.find(row=>row.bed===bedNumber&&row.rn===provisionalName&&!row.episodeId);
+  if(draftRow){
+   draftRow.episodeId=result.episode_id;
+   if(draft.status==="emitido"){draft.status="rascunho";draft.issuedAt=null;draft.checked=false;delete draft.issuedBy;}
+  }
+  const savedDraft=(S.dietMaps||[]).find(map=>map.date===draft?.date&&map.status==="rascunho");
+  const savedRow=savedDraft?.rows?.find(row=>row.bed===bedNumber&&row.rn===provisionalName&&!row.episodeId);
+  if(savedRow)savedRow.episodeId=result.episode_id;
+  localStorage.setItem(STORE,JSON.stringify(S));
   SIASH_CLOUD.lastSync=result.updated_at||result.confirmed_at;SIASH_CLOUD.conflict=false;
   if(reason)reason.value="";
-  load();
+  render();
   if(typeof renderBeds==="function")renderBeds();
   if(status)status.textContent="Internação confirmada e auditada por "+result.confirmed_by+"; revisão "+result.revision+".";
   if(typeof updateCloudBadge==="function")updateCloudBadge("Sincronizado");
