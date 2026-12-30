@@ -134,8 +134,11 @@ function renderDietIdentityRename(){
  if(eligible.some(b=>String(b.n)===prior))select.value=prior;
  const chosen=eligible.find(b=>String(b.n)===select.value);
  current.value=chosen?String(chosen.rn).trim():"";
- const allowed=["operational","clinical_supervisor"].includes(SESSION.role);
- const synchronized=!!(SIASH_CLOUD.enabled&&SIASH_CLOUD.token&&!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&!cloudPending()&&Number.isSafeInteger(SIASH_CLOUD.revision)&&cloudBaseUser===SESSION.user&&cloudStatesEqual(S,cloudBaseSnapshot));
+ const role=typeof SESSION!=="undefined"?SESSION.role:"";
+ const user=typeof SESSION!=="undefined"?SESSION.user:"";
+ const cloud=typeof SIASH_CLOUD!=="undefined"?SIASH_CLOUD:null;
+ const allowed=["operational","clinical_supervisor"].includes(role);
+ const synchronized=!!(cloud&&cloud.enabled&&cloud.token&&!cloud.syncing&&!cloud.conflict&&!cloudPending()&&Number.isSafeInteger(cloud.revision)&&cloudBaseUser===user&&cloudStatesEqual(S,cloudBaseSnapshot));
  button.disabled=!allowed||!chosen||!synchronized;
  if(status&&!allowed)status.textContent="Ação disponível para usuários operacionais e supervisores clínicos.";
  else if(status&&!synchronized)status.textContent="Atualização bloqueada: confirme a sincronização com o servidor.";
