@@ -125,7 +125,7 @@ test('PostgreSQL real isolado: corrida, falha de rede, rascunho e conciliacao ma
     await client.query('CREATE SCHEMA siash_acl_alt_ci');
     await client.query('SET LOCAL search_path=siash_acl_alt_ci,public');
     const legacy=(await client.query("SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND left(relname,6)='siash_' AND left(relname,12)<>'siash_shift_'")).rows;
-    assert.equal(legacy.length,17);
+    assert.equal(legacy.length,18);
     for(const {relname} of legacy){
      assert.match(relname,/^siash_[a-z_]+$/);
      await client.query('CREATE TABLE siash_acl_alt_ci.'+relname+'(id int PRIMARY KEY)');
@@ -133,7 +133,7 @@ test('PostgreSQL real isolado: corrida, falha de rede, rascunho e conciliacao ma
     }
     await client.query(siashApiAccessSql);
     const rows=(await client.query("SELECT relrowsecurity,has_table_privilege('anon',oid,'SELECT,INSERT,UPDATE,DELETE') AS anon_access,has_table_privilege('authenticated',oid,'SELECT,INSERT,UPDATE,DELETE') AS auth_access FROM pg_class WHERE relnamespace='siash_acl_alt_ci'::regnamespace AND relkind='r'")).rows;
-    assert.equal(rows.length,17);
+    assert.equal(rows.length,18);
     for(const row of rows)assert.deepEqual(row,{relrowsecurity:true,anon_access:false,auth_access:false});
    }finally{await client.query('ROLLBACK');client.release()}
   });
