@@ -82,7 +82,7 @@ test("physical move into free bed retains RN profile and preserves historical ev
 });
 test("clinical bed events carry the trusted episode identity when available",()=>{
  const before=wrap({beds:beds(),bedMoves:[],profileHistory:[],events:[],shiftEvents:[],shiftId:"s"});
- before.state.beds[4]={...before.state.beds[4],status:"Ocupado",rn:"RN-SYNTH",profile:"Intermediário",episodeId:"123e4567-e89b-42d3-a456-426614174000"};
+ before.state.beds[4]={...before.state.beds[4],status:"Ocupado",rn:"RN-SYNTH",profile:"Intermediário",note:"",episodeId:"123e4567-e89b-42d3-a456-426614174000"};
  const moved=structuredClone(before),when="2026-12-30T12:00:00.000Z",baseRevision=12;
  moved.state.beds[4]={...moved.state.beds[4],status:"Livre",rn:"",profile:"Intensivo"};delete moved.state.beds[4].episodeId;
  moved.state.beds[5]={...moved.state.beds[5],status:"Ocupado",rn:"RN-SYNTH",profile:"Intermediário",note:"Remanejado do leito 5",episodeId:"123e4567-e89b-42d3-a456-426614174000"};
