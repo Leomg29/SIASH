@@ -18,3 +18,14 @@ test("provisional newborn name changes without creating a new admission episode"
  const legacy=structuredClone(beds);delete legacy[2].episodeId;
  assert.equal(validateDietIdentityRename({...input,beds:legacy}).code,"DIET_IDENTITY_OCCUPANCY_CHANGED");
 });
+
+test("identity rename rejects a changed bed, old label, or episode token",()=>{
+ const beds=Array.from({length:10},(_,i)=>({n:i+1,status:"Livre",rn:""}));
+ const episodeId="c1234567-b123-4123-8123-123456789abc";
+ beds[4]={n:5,status:"Ocupado",rn:"RN DE JULIANA",episodeId};
+ const base={beds,bedNumber:5,episodeId,previousIdentifier:"RN DE JULIANA",newIdentifier:"MIGUEL HENRIQUE",reason:"Certidão apresentada e conferida pela equipe."};
+ assert.equal(validateDietIdentityRename(base).ok,true);
+ assert.equal(validateDietIdentityRename({...base,bedNumber:6}).code,"DIET_IDENTITY_OCCUPANCY_CHANGED");
+ assert.equal(validateDietIdentityRename({...base,previousIdentifier:"RN DE OUTRA MÃE"}).code,"DIET_IDENTITY_OCCUPANCY_CHANGED");
+ assert.equal(validateDietIdentityRename({...base,episodeId:"d1234567-b123-4123-8123-123456789abc"}).code,"DIET_IDENTITY_OCCUPANCY_CHANGED");
+});
