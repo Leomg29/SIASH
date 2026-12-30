@@ -261,7 +261,6 @@ app.get("/api/health", async (req,res)=>{
   }
 });
 
-// Prova técnica temporária: escrita/leitura em tabela TEMP, sem tocar em tabelas SIASH.
 app.post("/api/bootstrap", async(req,res)=>{
   const count=await pool.query("SELECT COUNT(*)::int n FROM siash_users");
   if(count.rows[0].n>0) return res.status(409).json({error:"Administrador já configurado."});
