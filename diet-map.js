@@ -167,7 +167,7 @@ async function renameDietEpisodeIdentity(){
   next.value="";reason.value="";load();if(typeof renderBeds==="function")renderBeds();
   if(status)status.textContent="Identificação atualizada no mesmo episódio por "+result.changed_by+"; revisão "+result.revision+".";
   if(typeof updateCloudBadge==="function")updateCloudBadge("Sincronizado");
-  loadDietIdentityHistory();
+  dietIdentityAuditUser=null;loadDietIdentityHistory();
  }catch(error){
   if(status)status.textContent=error.message||"Falha na atualização. Consulte o estado central antes de repetir.";
   if(error.status===409||error.status===503){SIASH_CLOUD.conflict=true;updateCloudBadge("CONFLITO · consulte o servidor antes de repetir",true);}
