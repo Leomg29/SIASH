@@ -231,7 +231,7 @@
     <details class="diet-admin"><summary>Área administrativa · confirmações legadas e auditoria</summary>
     <article class="panel" id="diet-legacy-confirm-panel">
       <div class="panel-head"><h3>Confirmar internação legada</h3><span>Registro manual auditado</span></div>
-      <p class="muted">Use somente quando a internação já estiver ativa antes da implantação da identidade técnica. Usuários com perfil operacional e supervisores clínicos podem confirmar após conferir o censo, o leito e o registro assistencial. A confirmação cria uma identidade técnica; não altera datas, prescrições ou histórico clínico.</p>
+      <p class="muted">Use somente quando a internação já estiver ativa antes da implantação da identidade técnica. Usuários com perfil operacional e supervisores clínicos podem confirmar após conferir o censo, o leito e o registro assistencial. A confirmação vincula o leito à internação ativa, mesmo quando o RN ainda estiver identificado provisoriamente pelo nome da mãe; não altera nome, datas, prescrições ou histórico clínico.</p>
       <div class="form-grid three">
         <label>Leito ocupado sem confirmação<select id="diet-legacy-bed"><option value="">Selecione</option></select></label>
         <label>Identificador atual do RN<input id="diet-legacy-rn" maxlength="120" readonly></label>
@@ -279,7 +279,7 @@
         <label>Leito<select id="bed-number" class="bed-select"></select></label>
         <label>Status<select id="bed-status"><option>Livre</option><option>Ocupado</option><option>Bloqueado</option></select></label>
         <label>Perfil assistencial<select id="bed-profile"><option>Intensivo</option><option>Intermediário</option></select></label>
-        <label>Identificador não nominal<input id="bed-rn" placeholder="Ex.: RN-003"></label>
+        <label>Identificação provisória / nome do RN<input id="bed-rn" placeholder="Ex.: RN DE [nome da mãe]"></label>
         <label>Observação<input id="bed-note" placeholder="Resumo operacional"></label>
         <button class="primary" type="submit">Salvar leito</button>
       </form>
