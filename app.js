@@ -2339,7 +2339,7 @@ $("profile-form").addEventListener("submit",e=>{
  b.profile=newp;
  const note=$("profile-note").value.trim();
  const when=new Date().toISOString(),baseRevision=SIASH_CLOUD.revision;
- S.profileHistory.push({when,baseRevision,bed:n,rn:b.rn,from:old,to:newp,note});
+ S.profileHistory.push({when,baseRevision,bed:n,rn:b.rn,from:old,to:newp,note,...(b.episodeId?{episodeId:b.episodeId}:{})});
  addBedShiftEvent({when,baseRevision,type:"Alteração de perfil assistencial",bed:String(n),text:`Perfil alterado de ${old} para ${newp}, sem mudança física de leito.`});
  $("profile-note").value="";
  save();
