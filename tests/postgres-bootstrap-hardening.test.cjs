@@ -19,9 +19,11 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
   assert.ok(bootstrapSource.includes('await client.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql")'));
   assert.ok(bootstrapSource.includes('await client.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql")'));
   assert.ok(bootstrapSource.includes('await client.query(fs.readFileSync(path.join(__dirname,"migrations/009421_diet_episode_confirmation.sql")'));
+  assert.ok(bootstrapSource.includes('await client.query(fs.readFileSync(path.join(__dirname,"migrations/009422_diet_episode_identity_changes.sql")'));
   const shiftMigration = fs.readFileSync(path.join(root, "migrations/009419_shift_recovery.sql"), "utf8");
   const dedupMigration = fs.readFileSync(path.join(root, "migrations/009420_pending_task_index_dedup.sql"), "utf8");
   const dietEpisodeMigration = fs.readFileSync(path.join(root, "migrations/009421_diet_episode_confirmation.sql"), "utf8");
+  const dietIdentityChangeMigration = fs.readFileSync(path.join(root, "migrations/009422_diet_episode_identity_changes.sql"), "utf8");
 
   for (const fn of ["siash_docs_audit_no_mutation", "siash_pipa_rectification_no_mutation", "siash_census_late_no_mutation"]) {
     const declaration = server.match(new RegExp("CREATE OR REPLACE FUNCTION " + fn + "[^\\n]+"));
@@ -78,6 +80,8 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     // The legacy-admission identity audit is additive, idempotent and immutable.
     await client.query(dietEpisodeMigration);
     await client.query(dietEpisodeMigration);
+    await client.query(dietIdentityChangeMigration);
+    await client.query(dietIdentityChangeMigration);
     const episodeAudit = await client.query(
       "SELECT c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname='siash_diet_episode_confirmations'",
       [schema]
@@ -102,6 +106,29 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     await assert.rejects(client.query("UPDATE siash_diet_episode_confirmations SET reason='alterado'"),/append-only/i);
     await assert.rejects(client.query("DELETE FROM siash_diet_episode_confirmations"),/append-only/i);
     await assert.rejects(client.query("TRUNCATE siash_diet_episode_confirmations"),/append-only/i);
+    const identityAudit = await client.query(
+      "SELECT c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname='siash_diet_episode_identity_changes'",
+      [schema]
+    );
+    assert.equal(identityAudit.rows.length,1);
+    assert.equal(identityAudit.rows[0].relrowsecurity,true);
+    const identityTriggers = await client.query(
+      "SELECT tgname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname='siash_diet_episode_identity_changes' AND NOT t.tgisinternal ORDER BY tgname",
+      [schema]
+    );
+    assert.deepEqual(identityTriggers.rows.map(row=>row.tgname),["siash_diet_episode_identity_change_immutable","siash_diet_episode_identity_change_no_truncate"]);
+    const identityFunction = await client.query(
+      "SELECT proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=$1 AND proname='siash_diet_episode_identity_change_no_mutation'",
+      [schema]
+    );
+    assert.deepEqual(identityFunction.rows[0].proconfig,["search_path=pg_catalog"]);
+    await client.query(
+      "INSERT INTO siash_diet_episode_identity_changes(id,episode_id,username,bed_number,previous_identifier,new_identifier,reason,state_revision,bed_before,bed_after) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+      ["00000000-0000-4000-8000-000000000003","00000000-0000-4000-8000-000000000002","diet-audit-fixture",1,"RN DE MÃE","ANA BEATRIZ","Registro civil apresentado e conferido pela equipe.",3,{n:1,status:"Ocupado",rn:"RN DE MÃE",episodeId:"00000000-0000-4000-8000-000000000002"},{n:1,status:"Ocupado",rn:"ANA BEATRIZ",episodeId:"00000000-0000-4000-8000-000000000002"}]
+    );
+    await assert.rejects(client.query("UPDATE siash_diet_episode_identity_changes SET reason='alterado'"),/append-only/i);
+    await assert.rejects(client.query("DELETE FROM siash_diet_episode_identity_changes"),/append-only/i);
+    await assert.rejects(client.query("TRUNCATE siash_diet_episode_identity_changes"),/append-only/i);
 
     const indexes = await client.query("SELECT indexname FROM pg_indexes WHERE schemaname=$1 AND tablename='siash_pending_tasks' AND indexdef ILIKE '%UNIQUE%' AND indexdef ILIKE '%(legacy_key)%'", [schema]);
     assert.deepEqual(indexes.rows.map(row => row.indexname), ["siash_pending_legacy_key_unique"]);
@@ -118,7 +145,7 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     await client.query("DROP SCHEMA " + invalidSchema + " CASCADE");
     await client.query("SET search_path TO " + schema);
     // Execute the real API ACL block, not only static assertions, against an isolated schema.
-    const appTables = ["siash_users","siash_state","siash_documents","siash_doc_access","siash_doc_artifacts","siash_doc_publication_audit","siash_state_history","siash_pending_tasks","siash_pending_history","siash_pipa_cancellation_audit","siash_pipa_rectification_audit","siash_daily_admission_records","siash_census_auto_closures","siash_census_late_requests","siash_census_late_events","siash_cloud_audit","siash_diet_episode_confirmations"];
+    const appTables = ["siash_users","siash_state","siash_documents","siash_doc_access","siash_doc_artifacts","siash_doc_publication_audit","siash_state_history","siash_pending_tasks","siash_pending_history","siash_pipa_cancellation_audit","siash_pipa_rectification_audit","siash_daily_admission_records","siash_census_auto_closures","siash_census_late_requests","siash_census_late_events","siash_cloud_audit","siash_diet_episode_confirmations","siash_diet_episode_identity_changes"];
     const roleState = await client.query("SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated')");
     const existingRoles = new Set(roleState.rows.map(row => row.rolname));
     for (const role of ["anon","authenticated"]) if (!existingRoles.has(role)) await client.query("CREATE ROLE " + role);
@@ -135,8 +162,8 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
     assert.ok(acl.rows.every(row => row.relrowsecurity), "API allowlist enables RLS on every table");
     assert.ok(acl.rows.every(row => !row.anon_table && !row.authenticated_table && !row.anon_column && !row.authenticated_column), "table and column grants are revoked");
     const sequenceAcl = await client.query("SELECT s.relname, has_sequence_privilege('anon', s.oid, 'USAGE') AS anon_usage, has_sequence_privilege('authenticated', s.oid, 'USAGE') AS authenticated_usage FROM pg_class s JOIN pg_namespace n ON n.oid=s.relnamespace WHERE n.nspname=$1 AND s.relkind='S'", [schema]);
-    // siash_users and the UUID-based confirmation audit intentionally have no owned sequences.
-    assert.ok(sequenceAcl.rows.length >= appTables.length - 2);
+    // siash_users and the UUID-based confirmation and identity audits intentionally have no owned sequences.
+    assert.ok(sequenceAcl.rows.length >= appTables.length - 3);
     assert.ok(sequenceAcl.rows.every(row => !row.anon_usage && !row.authenticated_usage), "API allowlist revokes sequence privileges as well");
     await client.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
     for (const role of ["anon","authenticated"]) if (!existingRoles.has(role)) await client.query("DROP ROLE " + role);
