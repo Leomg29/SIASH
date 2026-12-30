@@ -21,7 +21,7 @@ BEGIN
     'siash_pipa_rectification_audit','siash_daily_admission_records',
     'siash_census_auto_closures','siash_census_late_requests',
     'siash_census_late_events','siash_cloud_audit',
-    'siash_diet_episode_confirmations'
+    'siash_diet_episode_confirmations','siash_diet_episode_identity_changes'
   ] LOOP
     target_oid := pg_catalog.to_regclass(pg_catalog.format('%I.%I', target_schema, target));
     IF target_oid IS NULL THEN
