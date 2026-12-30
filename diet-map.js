@@ -292,7 +292,7 @@ window.initDietMap=function(){
  if(!$d("diet-date"))return;
  $d("diet-date").value=dateNow();
  $d("diet-date").addEventListener("change",load);
- $d("diet-load").addEventListener("click",load);
+ $d("diet-load")?.addEventListener("click",load);
  const invalidate=()=>{if(draft){draft.checked=false;$d("diet-check").checked=false;}};
  $d("diet-rows").addEventListener("input",invalidate);
  $d("diet-rows").addEventListener("change",invalidate);
