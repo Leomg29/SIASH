@@ -209,7 +209,8 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   if(await restarted.locator("#login-btn").isVisible())await open(restarted,users[1]);
   else await restarted.locator('[data-view="dietas"]').click();
   await restarted.locator("#diet-date").fill(mapDate);
-  await restarted.locator("#diet-load").click();
+  // Date selection loads the map automatically; the manual load control was removed.
+  await restarted.locator("#diet-0-rn").waitFor({state:"visible"});
   assert.equal(await restarted.locator("#diet-0-rn").inputValue(),"SYNTH-1");
   assert.equal(await restarted.locator("#diet-0-vol1").inputValue(),"");
   assert.equal(await restarted.locator("#diet-0-milk1").inputValue(),"");
