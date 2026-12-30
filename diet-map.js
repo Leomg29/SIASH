@@ -110,7 +110,7 @@ function bedPresentation(r){
  const isFree=bed?.status==="Livre";
  return {
   rowClass:isOccupied?"diet-row-occupied":isFree?"diet-row-free":"diet-row-unavailable",
-  status:isOccupied?(r.rn?(r.episodeId?"Ocupado":"Ocupado · identidade pendente"):"Ocupado · identificação indisponível"):isFree?"Livre":bed?.status||"Situação indisponível"
+  status:isOccupied?(r.rn?(r.episodeId?"Ocupado":"Ocupado · episódio pendente"):"Ocupado · identificação indisponível"):isFree?"Livre":bed?.status||"Situação indisponível"
  };
 }
 function refreshBedPresentation(){
@@ -204,7 +204,7 @@ function renderLegacyConfirmation(){
  button.disabled=!roleAllowed||!chosen||!synchronized;
  if(status&&!roleAllowed)status.textContent="Ação disponível apenas para usuários com perfil operacional e supervisores clínicos.";
  else if(status&&!synchronized)status.textContent="Confirmação bloqueada: sincronize e confira a revisão do servidor antes de continuar.";
- else if(status&&eligible.length===0)status.textContent="Não há leitos ocupados sem identidade de internação pendente.";
+ else if(status&&eligible.length===0)status.textContent="Não há leitos ocupados sem confirmação técnica de episódio pendente.";
  else if(status)status.textContent="Conferência manual necessária. A ação não altera prescrição ou datas clínicas.";
 }
 async function confirmLegacyEpisode(){
@@ -272,7 +272,7 @@ function render(){
  $d("diet-check").checked=!!draft.checked;
  const identityBlocked=draft.rows.some(row=>row.rn&&!row.episodeId);
  $d("diet-status").textContent=identityBlocked
-  ?"Emissão bloqueada: internação sem identidade confirmada no servidor."
+  ?"Emissão bloqueada: episódio de internação ainda sem confirmação técnica no servidor."
   :draft.status==="emitido"?"Mapa emitido — alterações exigem nova emissão":"Rascunho não emitido";
  $d("diet-status").classList.toggle("diet-status-blocked",identityBlocked);
  // Espelha uma condição já existente de validate(); persist() mantém toda a validação original.
