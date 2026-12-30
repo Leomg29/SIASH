@@ -43,7 +43,7 @@ function reconcileBeds(){
  }
  const next=current.map(row=>{
   const source=row.episodeId&&byEpisode.get(row.episodeId);
-  return source&&source.rn===row.rn?{...source,bed:row.bed}:row;
+  return source?{...source,rn:row.rn,bed:row.bed}:row;
  });
  const changed=next.some((row,i)=>{
   const old=original[i];
@@ -110,7 +110,7 @@ function bedPresentation(r){
  const isFree=bed?.status==="Livre";
  return {
   rowClass:isOccupied?"diet-row-occupied":isFree?"diet-row-free":"diet-row-unavailable",
-  status:isOccupied?(r.rn?(r.episodeId?"Ocupado":"Ocupado · identidade pendente"):"Ocupado · identificação indisponível"):isFree?"Livre":bed?.status||"Situação indisponível"
+  status:isOccupied?(r.rn?(r.episodeId?"Ocupado":"Ocupado · episódio pendente"):"Ocupado · identificação indisponível"):isFree?"Livre":bed?.status||"Situação indisponível"
  };
 }
 function refreshBedPresentation(){
@@ -124,6 +124,73 @@ function refreshBedPresentation(){
   const label=row.querySelector(".diet-bed-status");
   if(label&&label.textContent!==status)label.textContent=status;
  });
+}
+function renderDietIdentityRename(){
+ const select=$d("diet-identity-bed"),current=$d("diet-identity-current"),button=$d("diet-identity-rename"),status=$d("diet-identity-status");
+ if(!select||!current||!button)return;
+ const eligible=(S.beds||[]).filter(b=>b?.status==="Ocupado"&&b.episodeId&&String(b.rn||"").trim());
+ const prior=select.value;
+ select.innerHTML='<option value="">Selecione</option>'+eligible.map(b=>'<option value="'+Number(b.n)+'">Leito '+String(b.n).padStart(2,"0")+' · '+esc(b.rn.trim())+'</option>').join("");
+ if(eligible.some(b=>String(b.n)===prior))select.value=prior;
+ const chosen=eligible.find(b=>String(b.n)===select.value);
+ current.value=chosen?String(chosen.rn).trim():"";
+ const role=typeof SESSION!=="undefined"?SESSION.role:"";
+ const user=typeof SESSION!=="undefined"?SESSION.user:"";
+ const cloud=typeof SIASH_CLOUD!=="undefined"?SIASH_CLOUD:null;
+ const allowed=["operational","clinical_supervisor"].includes(role);
+ const synchronized=!!(cloud&&cloud.enabled&&cloud.token&&!cloud.syncing&&!cloud.conflict&&!cloudPending()&&Number.isSafeInteger(cloud.revision)&&cloudBaseUser===user&&cloudStatesEqual(S,cloudBaseSnapshot));
+ button.disabled=!allowed||!chosen||!synchronized;
+ if(status&&!allowed)status.textContent="Ação disponível para usuários operacionais e supervisores clínicos.";
+ else if(status&&!synchronized)status.textContent="Atualização bloqueada: confirme a sincronização com o servidor.";
+ else if(status&&!eligible.length)status.textContent="Não há internação confirmada elegível para atualização de nome.";
+ else if(status)status.textContent="A atualização preservará o identificador técnico do mesmo episódio.";
+}
+async function renameDietEpisodeIdentity(){
+ const select=$d("diet-identity-bed"),current=$d("diet-identity-current"),next=$d("diet-identity-new"),reason=$d("diet-identity-reason"),status=$d("diet-identity-status"),button=$d("diet-identity-rename");
+ const bedNumber=Number(select?.value),bed=(S.beds||[]).find(b=>Number(b.n)===bedNumber);
+ const oldName=String(bed?.rn||"").trim(),newName=String(next?.value||"").trim(),justification=String(reason?.value||"").trim();
+ if(!bed||bed.status!=="Ocupado"||!bed.episodeId||!oldName||oldName!==String(current?.value||"").trim())return alert("A ocupação mudou ou a internação ainda não tem identidade técnica confirmada. Atualize e confira o leito.");
+ if(newName.length<2||newName.length>120||newName===oldName)return alert("Informe o nome definitivo, diferente da identificação atual, com até 120 caracteres.");
+ if(justification.length<10||justification.length>1000)return alert("Informe justificativa entre 10 e 1000 caracteres.");
+ if(!["operational","clinical_supervisor"].includes(SESSION.role))return alert("Perfil sem autorização para atualizar a identificação.");
+ if(!SIASH_CLOUD.token||SIASH_CLOUD.syncing||SIASH_CLOUD.conflict||cloudPending()||cloudBaseUser!==SESSION.user||!Number.isSafeInteger(SIASH_CLOUD.revision)||!cloudStatesEqual(S,cloudBaseSnapshot))return alert("Sincronização pendente ou revisão não confirmada. Preserve os dados e atualize a sessão.");
+ if(!confirm("Confirma que o registro civil foi apresentado e conferido pela equipe? O nome será atualizado no mesmo episódio, sem alta ou nova admissão."))return;
+ button.disabled=true;if(status)status.textContent="Registrando atualização auditada no servidor…";
+ const sessionUser=SESSION.user,base=SIASH_CLOUD.revision,episodeId=bed.episodeId;
+ try{
+  const result=await cloudJson("/api/diet/episodes/identity",{method:"POST",body:JSON.stringify({bed_number:bedNumber,episode_id:episodeId,previous_identifier:oldName,new_identifier:newName,reason:justification,base_revision:base})});
+  if(!result.ok||result.bed_number!==bedNumber||result.episode_id!==episodeId||result.previous_identifier!==oldName||result.new_identifier!==newName||result.changed_by!==sessionUser||!Number.isSafeInteger(result.revision)||result.revision!==base+1)throw Error("Resposta da atualização não pôde ser validada.");
+  const live=(S.beds||[]).find(b=>Number(b.n)===bedNumber);
+  if(SESSION.user!==sessionUser||!live||live.status!=="Ocupado"||live.episodeId!==episodeId||String(live.rn||"").trim()!==oldName){
+   SIASH_CLOUD.conflict=true;updateCloudBadge("CONFLITO · alteração registrada; consulte o servidor",true);
+   throw Error("A atualização foi registrada, mas o estado local mudou durante a operação. Consulte o servidor antes de continuar.");
+  }
+  live.rn=newName;SIASH_CLOUD.revision=result.revision;cloudSetBase(S);
+  localStorage.setItem(STORE,JSON.stringify(S));SIASH_CLOUD.lastSync=result.updated_at||result.changed_at;SIASH_CLOUD.conflict=false;
+  next.value="";reason.value="";load();if(typeof renderBeds==="function")renderBeds();
+  if(status)status.textContent="Identificação atualizada no mesmo episódio por "+result.changed_by+"; revisão "+result.revision+".";
+  if(typeof updateCloudBadge==="function")updateCloudBadge("Sincronizado");
+  dietIdentityAuditUser=null;loadDietIdentityHistory();
+ }catch(error){
+  if(status)status.textContent=error.message||"Falha na atualização. Consulte o estado central antes de repetir.";
+  if(error.status===409||error.status===503){SIASH_CLOUD.conflict=true;updateCloudBadge("CONFLITO · consulte o servidor antes de repetir",true);}
+ }finally{button.disabled=false;renderDietIdentityRename();}
+}
+let dietIdentityAuditUser=null,dietIdentityAuditLoading=false;
+async function loadDietIdentityHistory(){
+ const target=$d("diet-identity-history");
+ if(!target||!SESSION.authenticated||!["operational","clinical_supervisor"].includes(SESSION.role))return;
+ if(dietIdentityAuditUser===SESSION.user||dietIdentityAuditLoading)return;
+ dietIdentityAuditLoading=true;dietIdentityAuditUser=SESSION.user;target.textContent="Consultando histórico de alterações…";
+ try{
+  const result=await cloudJson("/api/diet/episodes/identity-history");
+  if(!Array.isArray(result.events))throw Error("Histórico inválido.");
+  target.innerHTML=result.events.length?'<strong>Alterações registradas (mais recentes primeiro)</strong><ul>'+result.events.map(event=>{
+   const date=event.changed_at?new Date(event.changed_at).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"}):"Horário indisponível";
+   return "<li>"+esc(date)+" · Leito "+esc(event.bed_number)+" · "+esc(event.previous_identifier)+" → "+esc(event.new_identifier)+" · "+esc(event.username)+" · "+esc(event.reason)+"</li>";
+  }).join("")+"</ul>":"Nenhuma alteração de identificação registrada.";
+ }catch(error){dietIdentityAuditUser=null;target.textContent="Não foi possível consultar o histórico de alterações. "+(error.message||"");}
+ finally{dietIdentityAuditLoading=false;}
 }
 function renderLegacyConfirmation(){
  const select=$d("diet-legacy-bed"),rn=$d("diet-legacy-rn"),status=$d("diet-legacy-status"),button=$d("diet-legacy-confirm");
@@ -140,7 +207,7 @@ function renderLegacyConfirmation(){
  button.disabled=!roleAllowed||!chosen||!synchronized;
  if(status&&!roleAllowed)status.textContent="Ação disponível apenas para usuários com perfil operacional e supervisores clínicos.";
  else if(status&&!synchronized)status.textContent="Confirmação bloqueada: sincronize e confira a revisão do servidor antes de continuar.";
- else if(status&&eligible.length===0)status.textContent="Não há leitos ocupados sem identidade de internação pendente.";
+ else if(status&&eligible.length===0)status.textContent="Não há leitos ocupados sem confirmação técnica de episódio pendente.";
  else if(status)status.textContent="Conferência manual necessária. A ação não altera prescrição ou datas clínicas.";
 }
 async function confirmLegacyEpisode(){
@@ -167,10 +234,22 @@ async function confirmLegacyEpisode(){
    throw Error("A confirmação foi registrada, mas o estado local mudou durante a operação. Consulte o servidor antes de continuar.");
   }
   live.episodeId=result.episode_id;SIASH_CLOUD.revision=result.revision;
-  cloudSetBase(S);localStorage.setItem(STORE,JSON.stringify(S));
+  cloudSetBase(S);
+  // Attach the server-confirmed episode to the matching provisional row without
+  // discarding its diet fields. Never rewrite an already-issued map in place.
+  const provisionalName=String(bed.rn).trim();
+  const draftRow=draft?.rows?.find(row=>row.bed===bedNumber&&row.rn===provisionalName&&!row.episodeId);
+  if(draftRow){
+   draftRow.episodeId=result.episode_id;
+   if(draft.status==="emitido"){draft.status="rascunho";draft.issuedAt=null;draft.checked=false;delete draft.issuedBy;}
+  }
+  const savedDraft=(S.dietMaps||[]).find(map=>map.date===draft?.date&&map.status==="rascunho");
+  const savedRow=savedDraft?.rows?.find(row=>row.bed===bedNumber&&row.rn===provisionalName&&!row.episodeId);
+  if(savedRow)savedRow.episodeId=result.episode_id;
+  localStorage.setItem(STORE,JSON.stringify(S));
   SIASH_CLOUD.lastSync=result.updated_at||result.confirmed_at;SIASH_CLOUD.conflict=false;
   if(reason)reason.value="";
-  load();
+  render();
   if(typeof renderBeds==="function")renderBeds();
   if(status)status.textContent="Internação confirmada e auditada por "+result.confirmed_by+"; revisão "+result.revision+".";
   if(typeof updateCloudBadge==="function")updateCloudBadge("Sincronizado");
@@ -199,14 +278,16 @@ async function loadLegacyConfirmationHistory(){
 function render(){
  if(!$d("diet-rows")||!draft)return;
  renderLegacyConfirmation();
+ renderDietIdentityRename();
  loadLegacyConfirmationHistory();
+ loadDietIdentityHistory();
  renderHistory();
  $d("diet-source").textContent=draft.source?"Rascunho baseado no mapa emitido de "+draft.source+"; confira todas as prescrições.":"Mapa novo; confira todas as prescrições.";
  $d("diet-author").value=draft.author||"";
  $d("diet-check").checked=!!draft.checked;
  const identityBlocked=draft.rows.some(row=>row.rn&&!row.episodeId);
  $d("diet-status").textContent=identityBlocked
-  ?"Emissão bloqueada: internação sem identidade confirmada no servidor."
+  ?"Emissão bloqueada: episódio de internação ainda sem confirmação técnica no servidor."
   :draft.status==="emitido"?"Mapa emitido — alterações exigem nova emissão":"Rascunho não emitido";
  $d("diet-status").classList.toggle("diet-status-blocked",identityBlocked);
  // Espelha uma condição já existente de validate(); persist() mantém toda a validação original.
@@ -302,5 +383,9 @@ window.initDietMap=function(){
  $d("diet-print").addEventListener("click",printMap);
  $d("diet-legacy-bed")?.addEventListener("change",renderLegacyConfirmation);
  $d("diet-legacy-confirm")?.addEventListener("click",confirmLegacyEpisode);
+ $d("diet-identity-bed")?.addEventListener("change",renderDietIdentityRename);
+ $d("diet-identity-rename")?.addEventListener("click",renameDietEpisodeIdentity);
+ 
+ 
 };
 })();
