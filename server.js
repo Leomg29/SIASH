@@ -262,57 +262,6 @@ app.get("/api/health", async (req,res)=>{
 });
 
 // Prova técnica temporária: escrita/leitura em tabela TEMP, sem tocar em tabelas SIASH.
-app.post("/api/admin/postgres-write-probe",async(req,res,next)=>{
-  const h=req.headers.authorization||"";
-  const token=h.startsWith("Bearer ")?h.slice(7):"";
-  let identity;
-  try{identity=jwt.verify(token,JWT_SECRET)}
-  catch(e){return res.status(401).json({error:"Sessão inválida ou expirada."})}
-  try{
-    const role=await databaseRole(identity.u);
-    if(!role)return res.status(401).json({error:"Conta não encontrada."});
-    if(!role.enabled||!identity.jti||identity.cv!==shiftRecovery.credential(role.password_hash)||
-       (identity.sv??0)!==role.session_version||
-       (await pool.query("SELECT 1 FROM siash_shift_revocations WHERE session_id=$1",[identity.jti])).rowCount)
-      return res.status(401).json({error:"SESSION_REVOKED"});
-    if(role.reset_required)return res.status(403).json({error:"PASSWORD_CHANGE_REQUIRED"});
-    req.user={...identity,r:role.role};
-    next();
-  }catch(e){next(e)}
-},async(req,res)=>{
-  if(req.user.r!=="owner")return res.status(403).json({error:"OWNER_REQUIRED"});
-  const probeId=crypto.randomUUID();
-  const payload="SIASH_RENDER_POSTGRES_PROBE";
-  const client=await pool.connect();
-  let inserted=false,readBack=false,rolledBack=false;
-  try{
-    await client.query("BEGIN");
-    await client.query("CREATE TEMP TABLE siash_render_write_probe (probe_id UUID PRIMARY KEY, payload TEXT NOT NULL) ON COMMIT DROP");
-    const write=await client.query(
-      "INSERT INTO siash_render_write_probe(probe_id,payload) VALUES($1,$2) RETURNING probe_id,payload",
-      [probeId,payload]
-    );
-    inserted=write.rowCount===1&&write.rows[0].probe_id===probeId&&write.rows[0].payload===payload;
-    const read=await client.query(
-      "SELECT probe_id,payload FROM siash_render_write_probe WHERE probe_id=$1",
-      [probeId]
-    );
-    readBack=read.rowCount===1&&read.rows[0].probe_id===probeId&&read.rows[0].payload===payload;
-    await client.query("ROLLBACK");
-    rolledBack=true;
-    return res.status(inserted&&readBack&&rolledBack?200:503).json({
-      ok:inserted&&readBack&&rolledBack,
-      mechanism:"session_temporary_table",
-      inserted,readBack,rolledBack,
-      clinicalTablesTouched:false,
-      probeId
-    });
-  }catch(e){
-    await client.query("ROLLBACK").catch(()=>{});
-    return res.status(503).json({ok:false,error:"POSTGRES_WRITE_PROBE_FAILED",clinicalTablesTouched:false});
-  }finally{client.release()}
-});
-
 app.post("/api/bootstrap", async(req,res)=>{
   const count=await pool.query("SELECT COUNT(*)::int n FROM siash_users");
   if(count.rows[0].n>0) return res.status(409).json({error:"Administrador já configurado."});
