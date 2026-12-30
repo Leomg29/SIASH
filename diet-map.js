@@ -370,7 +370,7 @@ window.initDietMap=function(){
  $d("diet-legacy-confirm")?.addEventListener("click",confirmLegacyEpisode);
  $d("diet-identity-bed")?.addEventListener("change",renderDietIdentityRename);
  $d("diet-identity-rename")?.addEventListener("click",renameDietEpisodeIdentity);
- $d("diet-identity-bed")?.addEventListener("change",renderDietIdentityRename);
- $d("diet-identity-rename")?.addEventListener("click",renameDietEpisodeIdentity);
+ 
+ 
 };
 })();
