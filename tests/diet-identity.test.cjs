@@ -60,7 +60,7 @@ test("isolated PostgreSQL API updates a provisional name without changing the ad
   const base={bed_number:3,episode_id:episodeId,previous_identifier:"RN DE MARIA APARECIDA",reason:"Registro civil apresentado e conferido pela equipe.",base_revision:1};
   const duplicate=await request({...base,new_identifier:"ana beatriz"});
   assert.equal(duplicate.status,422);
-  assert.equal((await db.query("SELECT revision FROM siash_state WHERE id=1")).rows[0].revision,1);
+  assert.equal(Number((await db.query("SELECT revision FROM siash_state WHERE id=1")).rows[0].revision),1);
   const changed=await request({...base,new_identifier:"Ana Beatriz da Silva"});
   assert.equal(changed.status,200);
   const receipt=await changed.json();
@@ -80,7 +80,7 @@ test("isolated PostgreSQL API updates a provisional name without changing the ad
   const audit=await db.query("SELECT username,bed_number,previous_identifier,new_identifier,reason,state_revision,bed_before,bed_after FROM siash_diet_episode_identity_changes");
   assert.equal(audit.rowCount,1);
   assert.equal(audit.rows[0].username,username);
-  assert.equal(audit.rows[0].state_revision,2);
+  assert.equal(Number(audit.rows[0].state_revision),2);
   assert.equal(audit.rows[0].bed_before.episodeId,episodeId);
   assert.equal(audit.rows[0].bed_after.episodeId,episodeId);
   const history=await fetch(origin+"/api/diet/episodes/identity-history",{headers});
