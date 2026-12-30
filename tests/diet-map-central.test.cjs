@@ -210,7 +210,8 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   else await restarted.locator('[data-view="dietas"]').click();
   await restarted.locator("#diet-date").fill(mapDate);
   // Date selection loads the map automatically; the manual load control was removed.
-  await restarted.locator("#diet-0-rn").waitFor({state:"visible"});
+  // The RN identifier is retained in a hidden backing field; wait for attachment, not visibility.
+  await restarted.locator("#diet-0-rn").waitFor({state:"attached"});
   assert.equal(await restarted.locator("#diet-0-rn").inputValue(),"SYNTH-1");
   assert.equal(await restarted.locator("#diet-0-vol1").inputValue(),"");
   assert.equal(await restarted.locator("#diet-0-milk1").inputValue(),"");
