@@ -56,9 +56,11 @@ function validateClinicalBundle(old, next, revision, moves, profiles){
   if(!Number.isSafeInteger(baseRevision)||baseRevision!==revision||
      typeof when!=="string"||!Number.isFinite(Date.parse(when))||new Date(when).toISOString()!==when||
      typeof note!=="string"||typeof rn!=="string"||!rn.trim())return failure;
-  const data=move?{origin:h.origin,target:h.target,profile:h.profile}:{bed:h.bed,from:h.from,to:h.to};
+  const data=move?{origin:h.origin,target:h.target,profile:h.profile,...(h.episodeId!==undefined?{episodeId:h.episodeId}:{})}:{bed:h.bed,from:h.from,to:h.to,...(h.episodeId!==undefined?{episodeId:h.episodeId}:{})};
   if(!same(h,{when,baseRevision,rn,note,...data}))return failure;
   const origin=move?h.origin:h.bed, target=move?h.target:h.bed;
+  const sourceBed=(old.beds||[]).find(row=>row?.n===origin);
+  if(h.episodeId!==undefined&&(!/^[0-9a-f-]{36}$/i.test(String(h.episodeId))||sourceBed?.episodeId!==h.episodeId))return failure;
   if(!validBedNumber(origin)||!validBedNumber(target))return failure;
   const event={when,baseRevision,bed:String(target),type:move?moveType:profileType,
     text:move?`RN remanejado fisicamente do leito ${origin} para o leito ${target}, mantendo perfil ${h.profile}.`:
