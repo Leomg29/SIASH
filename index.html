@@ -254,6 +254,19 @@
       <p id="diet-identity-status" class="muted" role="status" aria-live="polite">Nenhuma alteração executada.</p>
       <div id="diet-identity-history" class="compact-list" aria-live="polite">Histórico de alterações será consultado após autenticação.</div>
     </article>
+    <article class="panel" id="diet-identity-rename-panel">
+      <div class="panel-head"><h3>Atualizar nome do bebê</h3><span>mesma internação · auditoria</span></div>
+      <p class="muted">Use quando a criança estiver internada provisoriamente pelo nome da mãe e a família apresentar o registro. A atualização mantém o mesmo episódio de internação; não registra alta nem nova admissão. Confirme o vínculo com o bebê e o leito antes de salvar.</p>
+      <div class="form-grid three">
+        <label>Leito / episódio confirmado<select id="diet-identity-bed"><option value="">Selecione</option></select></label>
+        <label>Identificação atual<input id="diet-identity-current" maxlength="120" readonly></label>
+        <label>Nome definitivo do bebê<input id="diet-identity-new" maxlength="120" placeholder="Nome conforme registro apresentado"></label>
+        <label class="span2">Justificativa<input id="diet-identity-reason" maxlength="1000" placeholder="Ex.: registro civil apresentado e conferido pela equipe"></label>
+        <button type="button" class="secondary" id="diet-identity-rename">Atualizar identificação mantendo a internação</button>
+      </div>
+      <p id="diet-identity-status" class="muted" role="status" aria-live="polite">Nenhuma alteração executada.</p>
+      <div id="diet-identity-history" class="compact-list" aria-live="polite">Histórico de alterações será consultado após autenticação.</div>
+    </article>
     </details>
     <div class="diet-review">
       <label class="diet-author-label" for="diet-author">Responsável pela elaboração <input id="diet-author" type="text" maxlength="120"></label>
