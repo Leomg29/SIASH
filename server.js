@@ -209,6 +209,7 @@ async function initDb(){
     await client.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql"),"utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql"),"utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,"migrations/009421_diet_episode_confirmation.sql"),"utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,"migrations/009422_diet_episode_identity_changes.sql"),"utf8"));
     await client.query(siashApiAccessSql);
   });
 }
@@ -680,6 +681,42 @@ app.post("/api/diet/episodes/confirm",auth,async(req,res)=>{
   return res.status(503).json({error:"Não foi possível confirmar a internação legada. Nenhuma alteração foi aplicada."});
  }finally{client.release()}
 });
+app.post("/api/diet/episodes/identity",auth,async(req,res)=>{
+ if(!["operational","clinical_supervisor"].includes(req.user.r))
+  return res.status(403).json({error:"DIET_IDENTITY_CHANGE_ROLE_REQUIRED"});
+ const bedNumber=Number(req.body?.bed_number),episodeId=typeof req.body?.episode_id==="string"?req.body.episode_id.trim():"";
+ const previousIdentifier=typeof req.body?.previous_identifier==="string"?req.body.previous_identifier.trim():"";
+ const newIdentifier=typeof req.body?.new_identifier==="string"?req.body.new_identifier.trim():"";
+ const reason=typeof req.body?.reason==="string"?req.body.reason.trim():"",base=Number(req.body?.base_revision);
+ if(!Number.isSafeInteger(base)||base<1)return res.status(428).json({error:"DIET_IDENTITY_BASE_REVISION_REQUIRED"});
+ if(!Number.isInteger(bedNumber)||bedNumber<1||bedNumber>10||!/^[0-9a-f-]{36}$/i.test(episodeId)||previousIdentifier.length<1||previousIdentifier.length>120||newIdentifier.length<2||newIdentifier.length>120||reason.length<10||reason.length>1000||newIdentifier===previousIdentifier)
+  return res.status(422).json({error:"DIET_IDENTITY_CHANGE_INVALID"});
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const current=await client.query("SELECT payload,revision FROM siash_state WHERE id=1 FOR UPDATE");
+  if(!current.rows.length||Number(current.rows[0].revision)!==base){await client.query("ROLLBACK");return res.status(409).json({error:"DIET_IDENTITY_REVISION_CONFLICT",conflict:true,current_revision:current.rows[0]?.revision??null});}
+  const payload=current.rows[0].payload,beds=payload?.state?.beds;
+  if(!Array.isArray(beds)){await client.query("ROLLBACK");return res.status(422).json({error:"DIET_IDENTITY_BEDS_UNAVAILABLE"});}
+  const verdict=require("./diet-identity.cjs").validateDietIdentityRename({beds,bedNumber,episodeId,previousIdentifier,newIdentifier,reason});
+  if(!verdict.ok){await client.query("ROLLBACK");return res.status(verdict.status||422).json({error:verdict.code});}
+  const bed=verdict.bed,before=JSON.parse(JSON.stringify(bed));
+  bed.rn=newIdentifier;
+  const after=JSON.parse(JSON.stringify(bed)),nextRevision=base+1,auditId=crypto.randomUUID();
+  await client.query("INSERT INTO siash_state_history(payload,saved_by,reason) VALUES($1,$2,$3)",[current.rows[0].payload,req.user.u,JSON.stringify({action:"diet-episode-identity-change",bed:bedNumber,episodeId,previousIdentifier,newIdentifier,reason})]);
+  await client.query("INSERT INTO siash_diet_episode_identity_changes(id,episode_id,username,bed_number,previous_identifier,new_identifier,reason,state_revision,bed_before,bed_after) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",[auditId,episodeId,req.user.u,bedNumber,previousIdentifier,newIdentifier,reason,nextRevision,before,after]);
+  const saved=await client.query("UPDATE siash_state SET payload=$1,updated_at=NOW(),updated_by=$2,revision=revision+1 WHERE id=1 RETURNING revision,updated_at",[payload,req.user.u]);
+  await client.query("COMMIT");
+  return res.json({ok:true,bed_number:bedNumber,episode_id:episodeId,previous_identifier:previousIdentifier,new_identifier:newIdentifier,changed_by:req.user.u,changed_at:new Date().toISOString(),revision:Number(saved.rows[0].revision),updated_at:saved.rows[0].updated_at,audit_id:auditId});
+ }catch(error){try{await client.query("ROLLBACK")}catch(_){}console.error("diet episode identity change failed",error.code||"unknown");return res.status(503).json({error:"Não foi possível atualizar a identificação. Nenhuma alteração foi aplicada."});}
+ finally{client.release()}
+});
+app.get("/api/diet/episodes/identity-history",auth,async(req,res)=>{
+ if(!["operational","clinical_supervisor"].includes(req.user.r))return res.status(403).json({error:"DIET_IDENTITY_CHANGE_ROLE_REQUIRED"});
+ try{const q=await pool.query("SELECT id,episode_id,username,bed_number,previous_identifier,new_identifier,reason,state_revision,changed_at FROM siash_diet_episode_identity_changes ORDER BY changed_at DESC,id DESC LIMIT 200");return res.json({events:q.rows});}
+ catch(_){return res.status(503).json({error:"Histórico de alterações de identificação indisponível."});}
+});
+
 app.get("/api/diet/episodes/confirmations",auth,async(req,res)=>{
  if(!["operational","clinical_supervisor"].includes(req.user.r))
   return res.status(403).json({error:"DIET_EPISODE_CONFIRMATION_ROLE_REQUIRED"});
