@@ -235,3 +235,11 @@ label small{display:block;margin-top:4px;color:#7b6f68;font-size:11px;line-heigh
  #view-dietas .diet-rn-name{font-size:.83rem}
  #view-dietas .diet-actions button{width:100%}
 }
+
+/* Mapa de Dietas: fluxo cotidiano enxuto; controles administrativos recolhidos. */
+#view-dietas .diet-admin{margin:14px 0;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:#fafbfb}
+#view-dietas .diet-admin>summary{cursor:pointer;color:var(--muted);font-size:.88rem;font-weight:650}
+#view-dietas .diet-admin[open]>summary{margin-bottom:12px;color:var(--primary)}
+#view-dietas .diet-admin .panel{margin:0}
+#view-dietas .diet-toolbar{margin-bottom:8px}
+#view-dietas .diet-review{margin-top:12px}
