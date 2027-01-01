@@ -30,6 +30,7 @@ function load(){
  }
  reconcileBeds();
  render();
+ renderDietIdentityRename();
 }
 // A continuidade depende da identidade oficial da internação.
 function reconcileBeds(){
@@ -368,6 +369,7 @@ window.renderDietMap=function(){
  const saved=mapList().find(m=>m.date===selected());
  if(!draft||loadedUser!==SESSION.user||selected()!==draft.date||loadedMap!==JSON.stringify(saved||null)){load();return;}
  read();if(reconcileBeds())render();else refreshBedPresentation();
+ renderDietIdentityRename();
 };
 window.initDietMap=function(){
  if(!$d("diet-date"))return;
