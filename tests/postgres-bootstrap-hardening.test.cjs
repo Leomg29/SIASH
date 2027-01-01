@@ -20,6 +20,10 @@ test("PostgreSQL bootstrap migrations are isolated, repeatable and preserve audi
   assert.ok(bootstrapSource.includes('await client.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql")'));
   assert.ok(bootstrapSource.includes('await client.query(fs.readFileSync(path.join(__dirname,"migrations/009421_diet_episode_confirmation.sql")'));
   assert.ok(bootstrapSource.includes('await client.query(fs.readFileSync(path.join(__dirname,"migrations/009422_diet_episode_identity_changes.sql")'));
+  assert.ok(bootstrapSource.includes('migrations/009423_harden_existing_trigger_functions.sql'), "bootstrap applies trigger hardening migration");
+  const triggerHardeningMigration = fs.readFileSync(path.join(root, "migrations/009423_harden_existing_trigger_functions.sql"), "utf8");
+  assert.match(triggerHardeningMigration, /REVOKE EXECUTE ON FUNCTION/);
+  assert.match(triggerHardeningMigration, /SET search_path = pg_catalog/);
   const shiftMigration = fs.readFileSync(path.join(root, "migrations/009419_shift_recovery.sql"), "utf8");
   const dedupMigration = fs.readFileSync(path.join(root, "migrations/009420_pending_task_index_dedup.sql"), "utf8");
   const dietEpisodeMigration = fs.readFileSync(path.join(root, "migrations/009421_diet_episode_confirmation.sql"), "utf8");
