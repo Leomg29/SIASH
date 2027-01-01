@@ -228,18 +228,7 @@
     <p class="muted">Registre conforme a prescrição vigente. Em transição, prepare cada fórmula separadamente; em alternativas, prepare somente uma opção.</p>
     <p id="diet-scroll-help" class="muted">Se necessário, deslize a tabela horizontalmente para acessar todos os campos.</p>
     <div class="table-wrap diet-table-wrap" tabindex="0" role="region" aria-label="Mapa diário dos dez leitos" aria-describedby="diet-scroll-help"><table class="diet-table"><colgroup><col class="diet-col-bed"><col class="diet-col-rn"><col class="diet-col-mode"><col class="diet-col-formula"><col class="diet-col-volume"><col class="diet-col-formula"><col class="diet-col-volume"><col class="diet-col-interval"><col class="diet-col-note"></colgroup><thead><tr><th scope="col">Leito</th><th scope="col">Identificação do RN</th><th scope="col">Modalidade</th><th scope="col">Fórmula 1</th><th scope="col">Volume 1 (mL)</th><th scope="col">Fórmula 2</th><th scope="col">Volume 2 (mL)</th><th scope="col">Intervalo</th><th scope="col">Observação</th></tr></thead><tbody id="diet-rows"></tbody></table></div>
-    <article class="panel" id="diet-legacy-confirm-panel">
-      <div class="panel-head"><h3>Confirmar internação legada</h3><span>Registro manual auditado</span></div>
-      <p class="muted">Use somente quando a internação já estiver ativa antes da implantação da identidade técnica. Usuários com perfil operacional e supervisores clínicos podem confirmar após conferir o censo, o leito e o registro assistencial. A confirmação vincula o leito à internação ativa, mesmo quando o RN ainda estiver identificado provisoriamente pelo nome da mãe; não altera nome, datas, prescrições ou histórico clínico.</p>
-      <div class="form-grid three">
-        <label>Leito ocupado sem confirmação<select id="diet-legacy-bed"><option value="">Selecione</option></select></label>
-        <label>Identificador atual do RN<input id="diet-legacy-rn" maxlength="120" readonly></label>
-        <label class="span2">Justificativa da conferência<input id="diet-legacy-reason" maxlength="1000" placeholder="Descreva a conferência realizada (mínimo 10 caracteres)"></label>
-        <button type="button" class="secondary" id="diet-legacy-confirm">Confirmar internação e registrar auditoria</button>
-      </div>
-      <p id="diet-legacy-status" class="muted" role="status" aria-live="polite">Nenhuma confirmação executada.</p>
-      <div id="diet-legacy-history" class="compact-list" aria-live="polite">Histórico de confirmações será consultado após autenticação.</div>
-    </article>
+
 
     
 
@@ -260,6 +249,18 @@
   <div class="hero"><div><h3>Gestão de Leitos Neonatais</h3><p>10 leitos físicos da Neonatal. O perfil assistencial de cada RN pode ser Intensivo ou Intermediário sem mudança física de leito. Os quartos 09 e 10 são privativos. Para registrar ou encerrar o isolamento, use o botão no leito ocupado, de 01 a 10.</p></div></div>
   <article class="panel"><div class="panel-head"><h3>Integridade e conciliação de leitos</h3><span id="bed-sync-status" aria-live="polite">Rascunho local</span></div><div id="bed-reconciliation-alert" class="info-box" role="status" aria-live="polite">Conferência informativa, sem ajuste automático de censo ou indicadores.</div></article>
   <article class="panel"><div class="panel-head"><h3>Mapa de leitos</h3><span>situação atual</span></div><div id="bed-grid" class="bed-grid"></div></article>
+    <article class="panel" id="diet-legacy-confirm-panel">
+      <div class="panel-head"><h3>Confirmar internação legada</h3><span>Registro manual auditado</span></div>
+      <p class="muted">Use somente quando a internação já estiver ativa antes da implantação da identidade técnica. Usuários com perfil operacional e supervisores clínicos podem confirmar após conferir o censo, o leito e o registro assistencial. A confirmação vincula o leito à internação ativa, mesmo quando o RN ainda estiver identificado provisoriamente pelo nome da mãe; não altera nome, datas, prescrições ou histórico clínico.</p>
+      <div class="form-grid three">
+        <label>Leito ocupado sem confirmação<select id="diet-legacy-bed"><option value="">Selecione</option></select></label>
+        <label>Identificador atual do RN<input id="diet-legacy-rn" maxlength="120" readonly></label>
+        <label class="span2">Justificativa da conferência<input id="diet-legacy-reason" maxlength="1000" placeholder="Descreva a conferência realizada (mínimo 10 caracteres)"></label>
+        <button type="button" class="secondary" id="diet-legacy-confirm">Confirmar internação e registrar auditoria</button>
+      </div>
+      <p id="diet-legacy-status" class="muted" role="status" aria-live="polite">Nenhuma confirmação executada.</p>
+      <div id="diet-legacy-history" class="compact-list" aria-live="polite">Histórico de confirmações será consultado após autenticação.</div>
+    </article>
   <article class="panel" id="diet-identity-rename-panel">
     <div class="panel-head"><h3>Alterar nome do RN para o registrado</h3><span>mantém a mesma internação</span></div>
     <p class="muted">Use quando o RN foi internado provisoriamente pelo nome da mãe e a família apresentar o registro civil.</p>
