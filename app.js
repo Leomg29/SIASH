@@ -842,6 +842,51 @@ async function showCloudConflictPanel(){
     if(msg)msg.textContent=staleProfileAgainstMove
      ?"Conflito clínico entre revisões: a alteração local de perfil foi feita sobre a revisão "+pending.baseRevision+", mas o servidor avançou para a revisão "+remoteRevision+" e registrou remanejamento físico. A alteração local ficou obsoleta e não será reaplicada ao leito de origem. Mantenha a versão confirmada pelo servidor e confira a continuidade da internação e do episódio no leito de destino com a coordenação. O rascunho original permanece preservado."
      :"Conciliação bloqueada. Não foi possível comprovar a continuidade da internação na revisão atual. Confira com a coordenação. O rascunho original permanece preservado.";
+    // Narrow, read-only acceptance path: only the confirmed 5→6 move, with
+    // matching server episode identity at the destination and an empty origin.
+    const localProfile=(local.profileHistory||[]).at(-1);
+    const verifiedMove=staleProfileAgainstMove&&Number(localProfile?.bed)===5
+     ?serverMoves.find(move=>Number(move.origin)===5&&Number(move.target)===6&&
+       !!move.episodeId&&remoteState.beds?.find(b=>Number(b.n)===6)?.status==="Ocupado"&&
+       remoteState.beds?.find(b=>Number(b.n)===6)?.episodeId===move.episodeId&&
+       remoteState.beds?.find(b=>Number(b.n)===5)?.status!=="Ocupado")
+     :null;
+    if(verifiedMove&&resolutions){
+     const accept=document.createElement("button");
+     accept.type="button";accept.className="primary";
+     accept.textContent="Aceitar versão confirmada do servidor e liberar ações";
+     accept.addEventListener("click",async()=>{
+      if(saving||!isCurrent())return;
+      saving=true;accept.disabled=true;
+      try{
+       const latest=await cloudConflictRead();
+       if(!isCurrent()||!latest.exists||latest.revision!==remoteRevision||
+          !cloudStatesEqual(latest.payload?.state,remoteState))
+        throw Error("A versão central mudou; consulte novamente antes de aceitar.");
+       const latestMove=(latest.payload.state.bedMoves||[]).slice(base?.bedMoves?.length||0)
+        .find(move=>Number(move.origin)===5&&Number(move.target)===6&&
+         move.episodeId===verifiedMove.episodeId);
+       const latestOrigin=latest.payload.state.beds?.find(b=>Number(b.n)===5);
+       const latestDestination=latest.payload.state.beds?.find(b=>Number(b.n)===6);
+       if(!latestMove||latestOrigin?.status==="Ocupado"||latestDestination?.status!=="Ocupado"||
+          !latestMove.episodeId||latestDestination.episodeId!==latestMove.episodeId)
+        throw Error("A continuidade técnica do episódio no leito de destino não foi comprovada.");
+       if(!await clearCloudDraft(pending,latest.payload.state,{submittedState:pending.state,preserveOriginal:true}))
+        throw Error("Não foi possível preservar o rascunho original.");
+       const accepted=JSON.parse(JSON.stringify(latest.payload.state));
+       if(latest.payload.security)setSecurityState(latest.payload.security,{sync:false});
+       S=accepted;localStorage.setItem(STORE,JSON.stringify(S));
+       SIASH_CLOUD.revision=latest.revision;cloudSetBase(S);
+       SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=latest.updated_at||new Date().toISOString();
+       normalize();renderAll();panel.hidden=true;updateCloudBadge("Versão do servidor aceita · rascunho preservado");
+      }catch(error){
+       if(msg)msg.textContent="Aceitação bloqueada · "+error.message+" O rascunho permanece preservado.";
+       SIASH_CLOUD.conflict=true;
+      }finally{saving=false;accept.disabled=false;}
+     });
+     resolutions.appendChild(accept);
+     if(msg)msg.textContent="A coordenação confirmou o remanejamento. A aceitação só será liberada após nova leitura e validação do mesmo episódio técnico no Leito 6. A alteração local antiga não será reaplicada; o rascunho será preservado para auditoria.";
+    }
     return;
    }
    if(!cloudBaseSnapshot||cloudBaseUser!==SESSION.user){
