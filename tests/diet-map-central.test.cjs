@@ -50,7 +50,7 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   state.beds[0]={...state.beds[0],status:"Ocupado",rn:"SYNTH-1",episodeId:"synthetic-episode"};
   await db.query("INSERT INTO siash_state(id,payload) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload",[{state}]);
   async function open(page,user){
-   page.on("dialog",d=>{page.__siashDialogs=(page.__siashDialogs||[]).concat(d.message());d.accept();});
+   page.on("dialog",d=>d.accept());
    await page.locator("#login-user").fill(user);
    await page.locator("#login-pass").fill(password);
    await page.locator("#login-btn").click();
@@ -76,9 +76,9 @@ test("Chromium/PostgreSQL: issued diet survives reload and is visible to second 
   await open(second,users[1]);
   assert.equal(await second.locator("#diet-0-vol1").inputValue(),"20");
   assert.match(await second.locator("#diet-status").innerText(),/Mapa emitido/);
-  await second.evaluate(()=>{window.open=()=>({document:{write:html=>{window.syntheticPrint=html},close(){}},focus(){},print(){}});});
+  await second.evaluate(()=>{window.open=()=>({document:{open(){},write:html=>{window.syntheticPrint=html},close(){}},requestAnimationFrame:fn=>fn(),focus(){},print(){}});});
   await second.locator("#diet-print").click();
-  try{await second.waitForFunction(()=>Boolean(window.syntheticPrint),{},{timeout:5000});}catch(error){throw new Error("Impressão não abriu. diálogos="+JSON.stringify(second.__siashDialogs||[])+" status="+await second.locator("#diet-status").innerText()+" botão="+await second.locator("#diet-print").isEnabled()+"; "+error.message);}
+  await second.waitForFunction(()=>Boolean(window.syntheticPrint));
   const print=await second.evaluate(()=>window.syntheticPrint);
   assert.match(print,/LHP \/ Pregomin — 20 mL/);
   assert.match(print,/Validade: 24 horas/);
