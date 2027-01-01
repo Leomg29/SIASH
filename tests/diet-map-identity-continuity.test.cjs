@@ -57,3 +57,17 @@ test("Chromium: registered-name change reconciles the same diet episode without 
   assert.equal(result.writes,1);
  }finally{await browser.close()}
 });
+
+
+test("Diet map print waits for the standalone document to finish rendering before invoking print",()=>{
+ const source=readFileSync(resolve(__dirname,"..","diet-map.js"),"utf8");
+ const start=source.indexOf("async function printMap()");
+ const end=source.indexOf("\nwindow.renderDietMap",start);
+ assert.ok(start>=0&&end>start,"printMap implementation must exist");
+ const printSource=source.slice(start,end);
+ assert.match(printSource,/<html lang="pt-BR"><head>/,"print output must be a complete HTML document");
+ assert.match(printSource,/w\.document\.open\(\);w\.document\.write\(printHtml\);w\.document\.close\(\)/,"print document must be explicitly opened, written and closed");
+ assert.match(printSource,/await w\.document\.fonts\.ready/,"wait for document fonts before printing");
+ assert.match(printSource,/requestAnimationFrame\(\(\)=>w\.requestAnimationFrame\(resolve\)\)/,"wait for layout and paint before printing");
+ assert.ok(printSource.indexOf("w.print()")>printSource.indexOf("requestAnimationFrame"),"print must happen only after the render barrier");
+});
