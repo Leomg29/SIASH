@@ -361,8 +361,14 @@ async function printMap(){
  }).join("");
  const w=window.open("","_blank");
  if(!w){alert("Permita a janela de impressão neste navegador.");return;}
- w.document.write('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Mapa de Dietas '+esc(current.date)+'</title><style>body{font:12px Arial;margin:18mm;color:#222}h2,h3{text-align:center;margin:5px}table{width:100%;border-collapse:collapse;margin-top:18px}th,td{border:1px solid #555;padding:7px;vertical-align:top}th{background:#9b6038;color:white}p{margin:12px 0}@page{size:A4 portrait;margin:12mm}</style><h3>FUNDAÇÃO HOSPITALAR DR. MOISÉS MAGALHÃES FREIRE</h3><h2>UTI NEONATAL | REQUISIÇÃO DE DIETAS</h2><p>Data: '+esc(current.date)+' &nbsp; Validade: 24 horas</p><p>Conferir as informações com a prescrição vigente antes do preparo e da administração.</p><table><thead><tr><th>LEITO</th><th>IDENTIFICAÇÃO DO RN</th><th>DIETA / VOLUME POR TIPO</th><th>INTERVALO</th><th>OBSERVAÇÃO</th></tr></thead><tbody>'+lines+'</tbody></table><p style="margin-top:36px">Responsável pela elaboração: '+esc(current.author)+'</p></html>');
- w.document.close();w.focus();w.print();
+ const printHtml='<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mapa de Dietas '+esc(current.date)+'</title><style>'+
+  '@page{size:A4 landscape;margin:10mm}*{box-sizing:border-box}html,body{width:100%;margin:0;padding:0}body{font:10pt Arial,Helvetica,sans-serif;color:#222;-webkit-print-color-adjust:exact;print-color-adjust:exact}h2,h3{text-align:center;margin:4px 0}p{margin:8px 0}table{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #555;padding:5px;vertical-align:top;overflow-wrap:anywhere}th{background:#9b6038;color:#fff}thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}td:nth-child(1){width:7%}td:nth-child(2){width:23%}td:nth-child(3){width:30%}td:nth-child(4){width:12%}td:nth-child(5){width:28%}@media screen{body{padding:12mm}}@media print{body{padding:0}}'+
+  '</style></head><body><h3>FUNDAÇÃO HOSPITALAR DR. MOISÉS MAGALHÃES FREIRE</h3><h2>UTI NEONATAL | REQUISIÇÃO DE DIETAS</h2><p>Data: '+esc(current.date)+' &nbsp; Validade: 24 horas</p><p>Conferir as informações com a prescrição vigente antes do preparo e da administração.</p><table><thead><tr><th>LEITO</th><th>IDENTIFICAÇÃO DO RN</th><th>DIETA / VOLUME POR TIPO</th><th>INTERVALO</th><th>OBSERVAÇÃO</th></tr></thead><tbody>'+lines+'</tbody></table><p style="margin-top:24px">Responsável pela elaboração: '+esc(current.author)+'</p></body></html>';
+ w.document.open();w.document.write(printHtml);w.document.close();
+ try{if(w.document.fonts?.ready)await w.document.fonts.ready;}catch{}
+ await new Promise(resolve=>w.requestAnimationFrame(()=>w.requestAnimationFrame(resolve)));
+ if(w.closed){alert("A janela de impressão foi fechada antes de preparar o documento.");return;}
+ w.focus();w.print();
 }
 window.renderDietMap=function(){
  if(!$d("diet-date")||!SESSION.authenticated)return;
