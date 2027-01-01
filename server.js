@@ -210,6 +210,7 @@ async function initDb(){
     await client.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql"),"utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,"migrations/009421_diet_episode_confirmation.sql"),"utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,"migrations/009422_diet_episode_identity_changes.sql"),"utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,"migrations/009423_harden_existing_trigger_functions.sql"),"utf8"));
     await client.query(siashApiAccessSql);
   });
 }
