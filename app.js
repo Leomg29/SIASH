@@ -850,14 +850,25 @@ async function showCloudConflictPanel(){
     // to the occupied destination, and matching the audited move's RN identifier.
     const baseOriginBed=base?.beds?.find(b=>Number(b.n)===5);
     const expectedEpisodeId=baseOriginBed?.episodeId;
-    const verifiedMove=staleProfileAgainstMove&&Number(localProfile?.bed)===5&&
-      !!expectedEpisodeId&&baseOriginBed?.status==="Ocupado"&&
-      baseOriginBed?.rn===localProfile?.rn
-     ?serverMoves.find(move=>Number(move.origin)===5&&Number(move.target)===6&&
-       move.rn===baseOriginBed.rn&&remoteState.beds?.find(b=>Number(b.n)===6)?.status==="Ocupado"&&
-       remoteState.beds?.find(b=>Number(b.n)===6)?.episodeId===expectedEpisodeId&&
-       remoteState.beds?.find(b=>Number(b.n)===5)?.status!=="Ocupado")
-     :null;
+    const sourceMatchesLocal=Number(localProfile?.bed)===5&&
+      baseOriginBed?.status==="Ocupado"&&baseOriginBed?.rn===localProfile?.rn;
+    const destinationBed=remoteState.beds?.find(b=>Number(b.n)===6);
+    const originBed=remoteState.beds?.find(b=>Number(b.n)===5);
+    const moveMatchesServer=(move)=>Number(move.origin)===5&&Number(move.target)===6&&
+      move.rn===baseOriginBed?.rn&&destinationBed?.status==="Ocupado"&&
+      destinationBed?.rn===move.rn&&originBed?.status!=="Ocupado";
+    const verifiedEpisodeMove=staleProfileAgainstMove&&sourceMatchesLocal&&expectedEpisodeId
+      ?serverMoves.find(move=>moveMatchesServer(move)&&destinationBed?.episodeId===expectedEpisodeId)
+      :null;
+    // Legacy admissions may not yet have episodeId. In that case, accept only
+    // the exact server move and matching source/destination identifier, then
+    // require the existing audited legacy-confirmation workflow before rename.
+    const verifiedLegacyMove=staleProfileAgainstMove&&sourceMatchesLocal&&!expectedEpisodeId
+      ?serverMoves.find(move=>moveMatchesServer(move)&&!destinationBed?.episodeId)
+      :null;
+    const verifiedMove=verifiedEpisodeMove
+      ?{mode:"episode",event:verifiedEpisodeMove}
+      :verifiedLegacyMove?{mode:"legacy",event:verifiedLegacyMove}:null;
     if(!verifiedMove&&msg){
      const destination=remoteState.beds?.find(b=>Number(b.n)===6);
      const origin=remoteState.beds?.find(b=>Number(b.n)===5);
@@ -893,8 +904,13 @@ async function showCloudConflictPanel(){
        const latestOrigin=latest.payload.state.beds?.find(b=>Number(b.n)===5);
        const latestDestination=latest.payload.state.beds?.find(b=>Number(b.n)===6);
        if(!latestMove||latestOrigin?.status==="Ocupado"||latestDestination?.status!=="Ocupado"||
-          !expectedEpisodeId||latestDestination.episodeId!==expectedEpisodeId)
+          latestDestination?.rn!==latestMove.rn)
+        throw Error("A movimentação e a identificação atual do leito de destino não correspondem.");
+       if(verifiedMove.mode==="episode"&&
+          (!expectedEpisodeId||latestDestination.episodeId!==expectedEpisodeId))
         throw Error("A continuidade técnica do episódio no leito de destino não foi comprovada.");
+       if(verifiedMove.mode==="legacy"&&latestDestination.episodeId)
+        throw Error("O destino recebeu identidade técnica desde a consulta. Consulte novamente antes de aceitar.");
        if(!await clearCloudDraft(pending,latest.payload.state,{submittedState:pending.state,preserveOriginal:true}))
         throw Error("Não foi possível preservar o rascunho original.");
        const accepted=JSON.parse(JSON.stringify(latest.payload.state));
@@ -909,7 +925,9 @@ async function showCloudConflictPanel(){
       }finally{saving=false;accept.disabled=false;}
      });
      resolutions.appendChild(accept);
-     if(msg)msg.textContent="A coordenação confirmou o remanejamento. A aceitação só será liberada após nova leitura e validação do mesmo episódio técnico no Leito 6. A alteração local antiga não será reaplicada; o rascunho será preservado para auditoria.";
+     if(msg)msg.textContent=verifiedMove.mode==="legacy"
+      ?"Movimentação conferida com o estado atual do servidor. Ao aceitar, o SIASH manterá a revisão central e preservará o rascunho antigo. Depois, confirme manualmente a internação legada no Leito 6 pela opção auditada em Gestão de Leitos; só então será possível alterar o nome do RN."
+      :"A coordenação confirmou o remanejamento. A aceitação exige nova leitura e validação do mesmo episódio técnico no Leito 6. A alteração local antiga não será reaplicada; o rascunho será preservado para auditoria.";
     }
     return;
    }
