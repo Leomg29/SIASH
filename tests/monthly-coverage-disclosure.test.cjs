@@ -62,3 +62,23 @@ test('Gráficos preservam zero medido e ausência de denominador',()=>{
  assert.equal(chart({days:1,los:null},'los'),null);
  assert.equal(chart({days:1,los:0},'los'),0);
 });
+
+test('thermal-only months remain selectable without duplicating census months or cancelled PIPA',()=>{
+ const S={daily:[{date:'2026-11-01'}],picc:[],pipa:[{month:'2026-09',cancelledAt:'2026-09-02'}],thermalEvents:[{date:'2026-10-01'},{date:'2026-11-02'}]};
+ const months=vm.runInNewContext(src.match(/^function allMonths.*$/m)[0]+';allMonths()', {S,currentMonth:()=> '2026-12',monthOf:d=>d.slice(0,7)});
+ assert.deepEqual([...months],['2026-10','2026-11','2026-12']);
+});
+
+test('daily redraw follows corrected PICC insertion date without clearing manual entries',()=>{
+ const fields={'d-date':{value:'2026-12-18'},'d-vm':{value:'3'}};
+ const S={picc:[{date:'2026-12-18'}]};
+ const context={S,$:id=>fields[id]??={},monthOf:d=>d.slice(0,7),monthStats:()=>({rows:[],los:null}),piccInsertDate:x=>x.date,pipaCountOn:()=>0,pipaDailyAudit:()=>({}),thermalCount:()=>0,renderThermalEvents(){},renderCensusConference(){}};
+ const draw=vm.runInNewContext(['piccInsertedOn','renderDaily'].map(name=>src.match(new RegExp('^function '+name+'.*$','m'))[0]).join('\n')+';renderDaily',context);
+ draw();assert.equal(fields['d-picc'].value,1);
+ S.picc[0].date='2026-12-17';draw();assert.equal(fields['d-picc'].value,0);
+ assert.equal(fields['d-vm'].value,'3');
+});
+
+test('active PICC chart uses the same legacy-inclusive count as monthly stats',()=>{
+ assert.match(fs.readFileSync('indicator-charts.js','utf8'),/const activePiccs=stats\.piccActive;/);
+});

@@ -27,6 +27,10 @@ function cloudThreeWayMerge(base,local,server){
  function merge(b,l,r,path){
   if(eq(l,b))return structuredCloneSafe(r);
   if(eq(r,b)||eq(l,r))return structuredCloneSafe(l);
+  if(path==="dietMaps"||path==="dietMapHistory"){
+   conflicts.push({path,base:b,local:l,server:r});
+   return structuredCloneSafe(r);
+  }
   if(Array.isArray(b)&&Array.isArray(l)&&Array.isArray(r)){
    if(path==="beds"){
     const keyed=a=>a.every(x=>x&&Number.isSafeInteger(Number(x.n)))&&new Set(a.map(x=>Number(x.n))).size===a.length;
@@ -214,6 +218,45 @@ async function clearCloudDraft(expected,confirmedState,{submittedState=confirmed
   return true;
  });
 }
+async function retireUserCloudDrafts(user,confirmedState){
+ if(!user||user!==SESSION.user||!confirmedState||typeof confirmedState!=="object")return false;
+ const session=SESSION;
+ return cloudPendingLocked(()=>{
+  if(session!==SESSION||user!==SESSION.user)return false;
+  const entries=cloudDraftEntries();
+  if(entries.some(entry=>entry.draft.user!==user))throw Error("Há rascunho de outro usuário; preservação bloqueada.");
+  const parkedKey=SIASH_PENDING_KEY+":parked:"+encodeURIComponent(user);
+  const parkedRaw=localStorage.getItem(parkedKey);
+  if(parkedRaw!==null){
+   const parked=JSON.parse(parkedRaw);
+   if(parked?.user!==user||!parked?.state)throw Error("Cópia estacionada com autoria inválida.");
+  }
+  const archive=(raw)=>{
+   const key=SIASH_PENDING_KEY+":retained:"+cloudDraftHash(user)+":"+cloudDraftHash(raw);
+   const previous=localStorage.getItem(key);
+   if(previous!==null&&previous!==raw)throw Error("Colisão na preservação do rascunho.");
+   if(previous===null)localStorage.setItem(key,raw);
+   if(localStorage.getItem(key)!==raw)throw Error("Cópia de auditoria não confirmada.");
+  };
+  for(const entry of entries){
+   if(entry.draft.user!==user)continue;
+   if(localStorage.getItem(entry.key)!==entry.raw)throw Error("O rascunho mudou em outra aba; consulte novamente.");
+   archive(entry.raw);
+   localStorage.removeItem(entry.key);
+   if(localStorage.getItem(entry.key)!==null)throw Error("Não foi possível retirar o rascunho ativo.");
+   localStorage.removeItem(entry.key+":status");
+  }
+  if(parkedRaw!==null){
+   archive(parkedRaw);
+   if(localStorage.getItem(parkedKey)!==parkedRaw)throw Error("A cópia estacionada mudou durante a conferência.");
+   localStorage.removeItem(parkedKey);
+   if(localStorage.getItem(parkedKey)!==null)throw Error("Não foi possível retirar a cópia estacionada.");
+  }
+  if(cloudDraftSelection?.session===session)cloudDraftSelection=null;
+  if(cloudDraftEntries().some(entry=>entry.draft.user===user))throw Error("Ainda existe rascunho ativo após a preservação.");
+  return true;
+ });
+}
 // PR #102: deterministic local LGPD gate; same patterns and CPF checksum as docs-governance-integrity.cjs.
 function localCpfValid(value){const d=String(value).replace(/\D/g,"");if(d.length!==11||/^(\d)\1+$/.test(d))return false;for(let t=9;t<11;t++){let sum=0;for(let i=0;i<t;i++)sum+=Number(d[i])*(t+1-i);let check=(sum*10)%11;if(check===10)check=0;if(check!==Number(d[t]))return false}return true}
 function localPrivacyFindings(text){
@@ -350,6 +393,15 @@ async function cloudAuthenticate(username,password,bootstrap=false){
  }
  SIASH_CLOUD.token=data.token;sessionStorage.setItem("siash_cloud_token",data.token);return data;
 }
+function applyDietEpisodeStamps(state, stamps, original=state){
+ for(const stamp of stamps||[]){
+  const bed=state.beds?.find(item=>item.n===stamp.n);
+  const sent=original.beds?.find(item=>item.n===stamp.n);
+  if(!bed||!sent||bed.status!==stamp.status||bed.rn!==stamp.rn||bed.episodeId!==sent.episodeId)continue;
+  if(stamp.episodeId)bed.episodeId=stamp.episodeId;
+  else delete bed.episodeId;
+ }
+}
 function cloudPayload(){return {state:S,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()}}
 async function parkCloudDraft(){
  const user=SESSION.user;if(!user)return false;
@@ -477,6 +529,7 @@ async function cloudLoadAfterLogin(){
      throw new Error("Migração inicial não confirmada. O rascunho local foi preservado para conciliação: "+e.message);
    }
    if(!Number.isSafeInteger(initialized.revision)||initialized.revision<1){await preserveCloudDraft("revision-unavailable");SIASH_CLOUD.conflict=true;throw new Error("Inicialização sem revisão válida. O rascunho foi preservado e a sincronização foi bloqueada.");}
+   for(const bed of S.beds||[])delete bed.episodeId;
    SIASH_CLOUD.revision=initialized.revision;cloudSetBase(S);SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=new Date().toISOString();updateCloudBadge("Dados locais migrados");loadSharedPending();return true;
  }
  return false;
@@ -548,6 +601,11 @@ function scheduleCloudSave({retry=false}={}){
      if(!currentSession())return;
      if(!Number.isSafeInteger(r.revision)||r.revision<1)throw Error("Confirmação sem revisão de servidor válida.");
      SIASH_CLOUD.revision=r.revision;
+     if(Array.isArray(r.diet_episode_stamps)&&r.diet_episode_stamps.length){
+       applyDietEpisodeStamps(S,r.diet_episode_stamps,sentState);
+       applyDietEpisodeStamps(sentState,r.diet_episode_stamps);
+       localStorage.setItem(STORE,JSON.stringify(S));
+     }
      // Incorporar metadados oficiais do servidor na base e no rascunho atual.
      // Nunca sobrescrever edições feitas durante o envio.
      if(r.bed_event_stamps){
@@ -557,7 +615,7 @@ function scheduleCloudSave({retry=false}={}){
              sentState[key][stamp.index]=stamp.event;
              if(Array.isArray(S[key])&&S[key][stamp.index]){
                const current=S[key][stamp.index],official=stamp.event;
-               const core=x=>JSON.stringify(Object.fromEntries(Object.entries(x).filter(([k])=>!["id","recordedBy","recordedAt","recordedAtSaoPaulo","timeZone"].includes(k))));
+               const core=x=>JSON.stringify(Object.fromEntries(Object.entries(x).filter(([k])=>!["id","recordedBy","recordedAt","recordedAtSaoPaulo","timeZone","episodeId"].includes(k))));
                if(core(current)===core(official))S[key][stamp.index]=official;
              }
            }
@@ -700,6 +758,7 @@ function applyReconciliationStamps(merged,base,response,user){
     const expected={...merged[key][i]};
     const fields=["id","recordedBy","recordedAt","timeZone"];
     if(group===response.bed_event_stamps)fields.push("recordedAtSaoPaulo");
+    if(key==="bedMoves"&&event.episodeId!==undefined)fields.push("episodeId");
     if(key==="shiftHistory")fields.push("closedAt");
     for(const field of fields)expected[field]=event[field];
     if(!cloudStatesEqual(expected,event))throw Error("Divergência em "+key);
@@ -797,7 +856,7 @@ async function showCloudConflictPanel(){
    const changed=["profileHistory","bedMoves"].filter(key=>
      !cloudStatesEqual(local[key]||[],base?.[key]||[])&&!cloudStatesEqual(local[key]||[],remoteState[key]||[]));
    const advanced=document.getElementById("cloud-technical");
-   if(advanced)advanced.open=!changed.length;
+   if(advanced)advanced.open=changed.length>0;
    if(changed.length&&(!base||remoteRevision!==pending?.baseRevision||!cloudStatesEqual(base,remoteState))){
     const describe=(state,key)=>{
      const h=state[key]?.at(-1);
@@ -817,7 +876,105 @@ async function showCloudConflictPanel(){
     for(const line of lines){
      const row=document.createElement("p");row.textContent=line;resolutions?.appendChild(row);
     }
-    if(msg)msg.textContent="Conciliação bloqueada. Não foi possível comprovar a continuidade da internação na revisão atual. Confira com a coordenação.";
+    const serverMoves=(remoteState.bedMoves||[]).slice(base?.bedMoves?.length||0);
+    const staleProfileAgainstMove=changed.includes("profileHistory")&&remoteRevision!==pending?.baseRevision&&serverMoves.length>0;
+    if(msg)msg.textContent=staleProfileAgainstMove
+     ?"Conflito clínico entre revisões: a alteração local de perfil foi feita sobre a revisão "+pending.baseRevision+", mas o servidor avançou para a revisão "+remoteRevision+" e registrou remanejamento físico. A alteração local ficou obsoleta e não será reaplicada ao leito de origem. Mantenha a versão confirmada pelo servidor e confira a continuidade da internação e do episódio no leito de destino com a coordenação. O rascunho original permanece preservado."
+     :"Conciliação bloqueada. Não foi possível comprovar a continuidade da internação na revisão atual. Confira com a coordenação. O rascunho original permanece preservado.";
+    // Narrow, read-only acceptance path: only the confirmed 5→6 move, with
+    // matching server episode identity at the destination and an empty origin.
+    const localProfile=(local.profileHistory||[]).at(-1);
+    // The historical move event may predate episodeId stamping. Prove continuity
+    // by carrying the trusted source-bed episode identity from the base snapshot
+    // to the occupied destination, and matching the audited move's RN identifier.
+    const baseOriginBed=base?.beds?.find(b=>Number(b.n)===5);
+    const expectedEpisodeId=baseOriginBed?.episodeId;
+    const sourceMatchesLocal=Number(localProfile?.bed)===5&&
+      baseOriginBed?.status==="Ocupado"&&baseOriginBed?.rn===localProfile?.rn;
+    const destinationBed=remoteState.beds?.find(b=>Number(b.n)===6);
+    const originBed=remoteState.beds?.find(b=>Number(b.n)===5);
+    const moveMatchesServer=(move)=>Number(move.origin)===5&&Number(move.target)===6&&
+      move.rn===baseOriginBed?.rn&&destinationBed?.status==="Ocupado"&&
+      destinationBed?.rn===move.rn&&originBed?.status!=="Ocupado";
+    const verifiedEpisodeMove=staleProfileAgainstMove&&sourceMatchesLocal&&expectedEpisodeId
+      ?serverMoves.find(move=>moveMatchesServer(move)&&destinationBed?.episodeId===expectedEpisodeId)
+      :null;
+    // Legacy admissions may not yet have episodeId. In that case, accept only
+    // the exact server move and matching source/destination identifier, then
+    // require the existing audited legacy-confirmation workflow before rename.
+    const verifiedLegacyMove=staleProfileAgainstMove&&sourceMatchesLocal&&!expectedEpisodeId
+      ?serverMoves.find(move=>moveMatchesServer(move)&&!destinationBed?.episodeId)
+      :null;
+    const verifiedMove=verifiedEpisodeMove
+      ?{mode:"episode",event:verifiedEpisodeMove}
+      :verifiedLegacyMove?{mode:"legacy",event:verifiedLegacyMove}:null;
+    if(!verifiedMove&&msg){
+     const destination=remoteState.beds?.find(b=>Number(b.n)===6);
+     const origin=remoteState.beds?.find(b=>Number(b.n)===5);
+     const moveExists=serverMoves.some(move=>Number(move.origin)===5&&Number(move.target)===6);
+     const reason=!baseOriginBed?.episodeId
+      ?"A revisão-base não contém identidade técnica da internação no leito de origem. O nome do RN e a movimentação física, isoladamente, não autorizam a conciliação automática."
+      :baseOriginBed.status!=="Ocupado"||baseOriginBed.rn!==localProfile?.rn
+       ?"A identidade da internação na revisão-base não corresponde ao registro local de alteração de perfil."
+       :!moveExists
+        ?"Não foi localizado no histórico do servidor o evento auditável de remanejamento do leito 5 para o leito 6."
+        :origin?.status==="Ocupado"||destination?.status!=="Ocupado"
+         ?"A ocupação atual dos leitos 5 e 6 não corresponde ao remanejamento confirmado."
+         :destination?.episodeId!==baseOriginBed.episodeId
+          ?"A identidade técnica no leito 6 não corresponde à identidade existente na revisão-base."
+          :"Os dados disponíveis não satisfazem todos os critérios de segurança para aceitar a versão do servidor.";
+     msg.textContent="Conciliação automática indisponível · "+reason+" O rascunho original permanece preservado. A confirmação manual auditada deverá ser feita após a revisão segura da continuidade da internação.";
+    }
+    if(verifiedMove&&resolutions){
+     const accept=document.createElement("button");
+     accept.type="button";accept.className="primary";
+     accept.textContent="Aceitar versão confirmada do servidor e liberar ações";
+     accept.addEventListener("click",async()=>{
+      if(saving||!isCurrent())return;
+      saving=true;accept.disabled=true;
+      try{
+       const latest=await cloudConflictRead();
+       if(!isCurrent()||!latest.exists||latest.revision!==remoteRevision||
+          !cloudStatesEqual(latest.payload?.state,remoteState))
+        throw Error("A versão central mudou; consulte novamente antes de aceitar.");
+       const latestMove=(latest.payload.state.bedMoves||[]).slice(base?.bedMoves?.length||0)
+        .find(move=>Number(move.origin)===5&&Number(move.target)===6&&
+         move.rn===baseOriginBed?.rn);
+       const latestOrigin=latest.payload.state.beds?.find(b=>Number(b.n)===5);
+       const latestDestination=latest.payload.state.beds?.find(b=>Number(b.n)===6);
+       if(!latestMove||latestOrigin?.status==="Ocupado"||latestDestination?.status!=="Ocupado"||
+          latestDestination?.rn!==latestMove.rn)
+        throw Error("A movimentação e a identificação atual do leito de destino não correspondem.");
+       if(verifiedMove.mode==="episode"&&
+          (!expectedEpisodeId||latestDestination.episodeId!==expectedEpisodeId))
+        throw Error("A continuidade técnica do episódio no leito de destino não foi comprovada.");
+       if(verifiedMove.mode==="legacy"&&latestDestination.episodeId)
+        throw Error("O destino recebeu identidade técnica desde a consulta. Consulte novamente antes de aceitar.");
+       if(!await clearCloudDraft(pending,latest.payload.state,{submittedState:pending.state,preserveOriginal:true}))
+        throw Error("Não foi possível preservar o rascunho original.");
+       if(!await retireUserCloudDrafts(SESSION.user,latest.payload.state))
+        throw Error("Não foi possível retirar todas as cópias antigas da fila ativa. As cópias permanecem preservadas.");
+       const accepted=JSON.parse(JSON.stringify(latest.payload.state));
+       if(latest.payload.security)setSecurityState(latest.payload.security,{sync:false});
+       S=accepted;
+       // Normalize the adopted server state before capturing the in-memory baseline.
+       // Otherwise harmless schema defaults make S differ from cloudBaseSnapshot and
+       // keep audited episode actions blocked immediately after server acceptance.
+       normalize();
+       localStorage.setItem(STORE,JSON.stringify(S));
+       SIASH_CLOUD.revision=latest.revision;cloudSetBase(S);
+       SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=latest.updated_at||new Date().toISOString();
+       renderAll();panel.hidden=true;updateCloudBadge("Versão do servidor aceita · rascunho preservado");
+      }catch(error){
+       if(msg)msg.textContent="Aceitação bloqueada · "+error.message+" O rascunho permanece preservado.";
+       SIASH_CLOUD.conflict=true;
+      }finally{saving=false;accept.disabled=false;}
+     });
+     resolutions.appendChild(accept);
+     if(msg)msg.textContent=verifiedMove.mode==="legacy"
+      ?"Movimentação conferida com o estado atual do servidor. Ao aceitar, o SIASH manterá a revisão central e preservará o rascunho antigo. Depois, confirme manualmente a internação legada no Leito 6 pela opção auditada em Gestão de Leitos; só então será possível alterar o nome do RN."
+      :"A coordenação confirmou o remanejamento. A aceitação exige nova leitura e validação do mesmo episódio técnico no Leito 6. A alteração local antiga não será reaplicada; o rascunho será preservado para auditoria.";
+    }
     return;
    }
    if(!cloudBaseSnapshot||cloudBaseUser!==SESSION.user){
@@ -951,6 +1108,7 @@ async function showCloudConflictPanel(){
     try{
      const response=await cloudJson("/api/state",{method:"PUT",body:JSON.stringify({payload:{state:merged,security:securityState(),schema:"siash-0.14.19",savedAt:new Date().toISOString()},base_revision:remoteRevision})});
      if(SIASH_CLOUD.editGeneration!==localGeneration){await preserveCloudDraft("merge-concurrent-edit");SIASH_CLOUD.conflict=true;updateCloudBadge("Nova edição durante conciliação · rascunho protegido",true);return}
+     if(Array.isArray(response.diet_episode_stamps)&&response.diet_episode_stamps.length)applyDietEpisodeStamps(merged,response.diet_episode_stamps);
      applyReconciliationStamps(merged,remoteState,response,user);
      const confirmed=await cloudConflictRead();
      if(!isCurrent())throw Error("O rascunho mudou durante a confirmação.");
@@ -1204,6 +1362,22 @@ function showShiftHistory(){const rows=S.shiftHistory.map(x=>`<div class="event"
 function currentMonth(){return monthOf(todayISO())}
 function pipaMunicipalityKey(value){return String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("pt-BR").replace(/[^a-z0-9]+/g," ").trim().replace(/\s+/g," ")}
 function pipaPossibleDuplicates(candidate){return S.pipa.filter(x=>!x.cancelledAt&&(x.date||"")===candidate.date&&(x.date?monthOf(x.date):x.month)===candidate.month&&pipaMunicipalityKey(x.city)===pipaMunicipalityKey(candidate.city)&&Number(x.qty)===Number(candidate.qty))}
+// Consolidar somente a apresentação; os encaminhamentos e a grafia original permanecem intactos.
+function pipaMunicipalityAccumulator(groups){
+ const labels=new Map();
+ return row=>{
+  const label=String(row.city||"").trim()||"Não informado",key=pipaMunicipalityKey(label)||label;
+  if(!labels.has(key)){
+   labels.set(key,label);
+   Object.defineProperty(groups,label,{value:0,enumerable:true,configurable:true,writable:true});
+  }
+  groups[labels.get(key)]+=Number(row.qty)||0;
+ };
+}
+function pipaMunicipalityGroups(rows,groups=Object.create(null)){
+ rows.forEach(pipaMunicipalityAccumulator(groups));
+ return groups;
+}
 function pipaCountOn(date){return S.pipa.filter(x=>!x.cancelledAt&&x.date===date).reduce((n,x)=>n+(Number(x.qty)||0),0)}
 function pipaDailyAudit(date){
  const daily=S.daily.find(x=>x.date===date);
@@ -1262,7 +1436,7 @@ function monthStats(m){
  return{rows,pd,days,ld,outs,occ:ld?pd/ld*100:0,los:losOuts?pd/losOuts:null,losOuts,adm:sum("admissoes"),altas:sum("altas"),transf:sum("transferencias"),deaths:sum("obitos"),pipa:pipaMonthTotal(m),canguru:sum("canguru")+sum("altaCanguru"),altaPediatria:sum("altaPediatria"),altaCanguru:sum("altaCanguru"),picc:S.picc.filter(x=>monthOf(piccInsertDate(x))===m).length,piccDays:piccDaysInMonth(m),piccActive:S.picc.filter(x=>(!x.status||x.status==="Ativo")).length,piccRemoved:S.picc.filter(x=>x.status==="Retirado"&&x.removalDate&&monthOf(x.removalDate)===m).length,pezinho:sum("pezinho"),vmDays:sum("vm"),vmCurrent:latest?(+latest.vm||0):0,intub:sum("intub"),extubProg:sum("extubProg"),extub:sum("extub"),lpp:sum("lpp"),hypothermia:thermalMonthCount(m,"Hipotermia"),hyperthermia:thermalMonthCount(m,"Hipertermia")}
 }
 function monthCoverage(m,days){const parts=String(m||"").split("-").map(Number);if(parts.length!==2||!parts[0]||parts[1]<1||parts[1]>12)return null;const calendarDays=new Date(parts[0],parts[1],0).getDate();return{registered:days,calendarDays,incomplete:days<calendarDays};}
-function allMonths(){const months=[...S.daily.map(r=>monthOf(r.date)),...S.pipa.filter(r=>!r.cancelledAt).map(r=>r.date?monthOf(r.date):r.month),...S.picc.map(x=>monthOf(piccInsertDate(x))),...S.picc.filter(x=>x.removalDate).map(x=>monthOf(x.removalDate)),currentMonth()];return [...new Set(months.filter(Boolean))].sort()}
+function allMonths(){const months=[...S.thermalEvents.map(x=>monthOf(x.date)),...S.daily.map(r=>monthOf(r.date)),...S.pipa.filter(r=>!r.cancelledAt).map(r=>r.date?monthOf(r.date):r.month),...S.picc.map(x=>monthOf(piccInsertDate(x))),...S.picc.filter(x=>x.removalDate).map(x=>monthOf(x.removalDate)),currentMonth()];return [...new Set(months.filter(Boolean))].sort()}
 function dateBR(s){return s?s.split("-").reverse().join("/"):"—"}
 function nowBR(){return new Date().toLocaleString("pt-BR")}
 function parseISODate(s){if(!s)return null;const p=s.split("-").map(Number);if(p.length!==3||p.some(Number.isNaN))return null;return new Date(Date.UTC(p[0],p[1]-1,p[2]))}
@@ -1479,7 +1653,7 @@ function renderCensusConference(date){
    ?"Totais coincidem numericamente. Confirme o horário de referência antes de validar o fechamento."
    :"Divergência de "+Math.abs(delta)+" RN(s) entre o lançamento de "+dateBR(date)+" e o mapa atual. Confira admissões, altas e horário; nenhum dado foi alterado automaticamente.";
 }
-function renderDaily(){const date=$("d-date").value||todayISO();if(!$("d-date").value)$("d-date").value=date;const m=monthOf(date),c=monthStats(m);$("competence-label").textContent="Competência "+m.split("-").reverse().join("/");if($("d-picc-month"))$("d-picc-month").textContent=c.picc;$("d-pipa").value=pipaCountOn(date);const pipaAudit=pipaDailyAudit(date),pipaNote=$("d-pipa-audit");if(pipaNote)pipaNote.textContent=pipaAudit.legacy?`Registro diário legado: ${pipaAudit.legacy}. PIPA datado: ${pipaAudit.dated}. Valores não somados automaticamente; conferir possível duplicidade.`:"Encaminhamentos datados do PIPA. Registros antigos sem data permanecem preservados.";$("d-hypothermia").value=thermalCount(date,"Hipotermia");$("d-hyperthermia").value=thermalCount(date,"Hipertermia");renderThermalEvents(date);renderCensusConference(date);$("d-kpi-pd").textContent=c.pd;$("d-kpi-ld").textContent=c.ld;$("d-kpi-occ").textContent=c.days?fmt(c.occ,2)+"%":"—";$("d-kpi-outs").textContent=c.outs;$("d-kpi-los").textContent=c.los!==null?fmt(c.los,2)+" d":"—";$("d-kpi-days").textContent=c.days;if($("d-kpi-vm-current"))$("d-kpi-vm-current").textContent=c.rows.length?c.vmCurrent:"—";if($("d-kpi-vm-days"))$("d-kpi-vm-days").textContent=c.vmDays;$("daily-table").innerHTML=[...c.rows].sort((a,b)=>b.date.localeCompare(a.date)).map(r=>`<tr><td>${dateBR(r.date)}</td><td>${r.internados}</td><td>${r.admissoes}</td><td>${r.altas}</td><td>${r.transferencias}</td><td>${r.obitos}</td><td>${pipaDailyAudit(r.date).hasDated?`${pipaDailyAudit(r.date).dated} (datado)${pipaDailyAudit(r.date).legacy?` / ${pipaDailyAudit(r.date).legacy} (legado, conferir)`:""}`:`${pipaDailyAudit(r.date).legacy} (legado)`}</td><td>${(+r.altaCanguru||0)+(+r.canguru||0)}</td><td>${piccInsertedOn(r.date)}</td><td>${r.pezinho}</td><td>${+r.intub||0}</td><td>${+r.vm||0}</td><td>${+r.extubProg||0}</td><td>${+r.extub||0}</td><td><button class="ghost" onclick="deleteDaily('${r.date}')">Excluir</button></td></tr>`).join("")||'<tr><td colspan="15">Nenhum lançamento.</td></tr>'}
+function renderDaily(){const date=$("d-date").value||todayISO();if(!$("d-date").value)$("d-date").value=date;const m=monthOf(date),c=monthStats(m);$("competence-label").textContent="Competência "+m.split("-").reverse().join("/");if($("d-picc-month"))$("d-picc-month").textContent=c.picc;if($("d-picc"))$("d-picc").value=piccInsertedOn(date);$("d-pipa").value=pipaCountOn(date);const pipaAudit=pipaDailyAudit(date),pipaNote=$("d-pipa-audit");if(pipaNote)pipaNote.textContent=pipaAudit.legacy?`Registro diário legado: ${pipaAudit.legacy}. PIPA datado: ${pipaAudit.dated}. Valores não somados automaticamente; conferir possível duplicidade.`:"Encaminhamentos datados do PIPA. Registros antigos sem data permanecem preservados.";$("d-hypothermia").value=thermalCount(date,"Hipotermia");$("d-hyperthermia").value=thermalCount(date,"Hipertermia");renderThermalEvents(date);renderCensusConference(date);$("d-kpi-pd").textContent=c.pd;$("d-kpi-ld").textContent=c.ld;$("d-kpi-occ").textContent=c.days?fmt(c.occ,2)+"%":"—";$("d-kpi-outs").textContent=c.outs;$("d-kpi-los").textContent=c.los!==null?fmt(c.los,2)+" d":"—";$("d-kpi-days").textContent=c.days;if($("d-kpi-vm-current"))$("d-kpi-vm-current").textContent=c.rows.length?c.vmCurrent:"—";if($("d-kpi-vm-days"))$("d-kpi-vm-days").textContent=c.vmDays;$("daily-table").innerHTML=[...c.rows].sort((a,b)=>b.date.localeCompare(a.date)).map(r=>`<tr><td>${dateBR(r.date)}</td><td>${r.internados}</td><td>${r.admissoes}</td><td>${r.altas}</td><td>${r.transferencias}</td><td>${r.obitos}</td><td>${pipaDailyAudit(r.date).hasDated?`${pipaDailyAudit(r.date).dated} (datado)${pipaDailyAudit(r.date).legacy?` / ${pipaDailyAudit(r.date).legacy} (legado, conferir)`:""}`:`${pipaDailyAudit(r.date).legacy} (legado)`}</td><td>${(+r.altaCanguru||0)+(+r.canguru||0)}</td><td>${piccInsertedOn(r.date)}</td><td>${r.pezinho}</td><td>${+r.intub||0}</td><td>${+r.vm||0}</td><td>${+r.extubProg||0}</td><td>${+r.extub||0}</td><td><button class="ghost" onclick="deleteDaily('${r.date}')">Excluir</button></td></tr>`).join("")||'<tr><td colspan="15">Nenhum lançamento.</td></tr>'}
 function renderThermalEvents(date){
  const rows=S.thermalEvents.filter(x=>x.date===date).sort((a,b)=>(b.createdAt||"").localeCompare(a.createdAt||""));
  $("thermal-table").innerHTML=rows.map(x=>`<tr><td>${dateBR(x.date)}</td><td>Leito ${pad(x.bed)}</td><td>${safe(x.rn||"Sem identificador")}</td><td>${safe(x.type)}</td><td>${safe(x.note||"—")}</td><td><button class="ghost" onclick="deleteThermalEvent('${x.id}')">Excluir</button></td></tr>`).join("")||'<tr><td colspan="6">Nenhum evento térmico registrado nesta data.</td></tr>';
@@ -1565,7 +1739,7 @@ window.startPiccRemoval=i=>{
 function cancelPiccRemoval(){$("picc-removal-index").value="";$("picc-removal-reason").value="";$("picc-removal-note").value="";$("picc-removal-panel").classList.add("hidden")}
 
 
-function renderPipa(){if(!$("pipa-date").value)$("pipa-date").value=todayISO();const m=$("pipa-month").value||monthOf($("pipa-date").value);if(!$("pipa-month").value)$("pipa-month").value=m;const rows=S.pipa.filter(x=>!x.cancelledAt&&(x.date?monthOf(x.date):x.month)===m),total=rows.reduce((a,b)=>a+(+b.qty||0),0),g={};const audit=pipaReconciliationSummary(m),auditEl=$("pipa-reconciliation");if(auditEl)auditEl.textContent=`Conferência: ${audit.dated} encaminhamento(s) datado(s); ${audit.monthlyOnly} registro(s) histórico(s) sem data; ${audit.legacyDaily} no censo diário legado; ${audit.overlapDays} dia(s) com possível sobreposição. Não somar as fontes sem conciliação.`;rows.forEach(r=>g[r.city]=(g[r.city]||0)+(+r.qty||0));$("pipa-total").textContent=total;$("pipa-cities").textContent=Object.values(g).filter(x=>x>0).length;$("pipa-competence").textContent=m.split("-").reverse().join("/");$("pipa-updated").textContent=S.pipa.length?S.pipa[S.pipa.length-1].updated:"—";const entries=Object.entries(g).filter(([,q])=>q>0),max=Math.max(1,...entries.map(([,q])=>q));$("pipa-bars").innerHTML=entries.length?entries.map(([c,q])=>`<div class="bar-item"><div class="bar-value">${q}</div><div class="bar" style="height:${Math.max(5,q/max*100)}%"></div><div class="bar-label">${safe(c)}</div></div>`).join(""):'<span class="muted">Sem encaminhamentos nesta competência.</span>';$("pipa-table").innerHTML=[...S.pipa].reverse().map((r,idx)=>{
+function renderPipa(){if(!$("pipa-date").value)$("pipa-date").value=todayISO();const m=$("pipa-month").value||monthOf($("pipa-date").value);if(!$("pipa-month").value)$("pipa-month").value=m;const rows=S.pipa.filter(x=>!x.cancelledAt&&(x.date?monthOf(x.date):x.month)===m),total=rows.reduce((a,b)=>a+(+b.qty||0),0),g={};const audit=pipaReconciliationSummary(m),auditEl=$("pipa-reconciliation");if(auditEl)auditEl.textContent=`Conferência: ${audit.dated} encaminhamento(s) datado(s); ${audit.monthlyOnly} registro(s) histórico(s) sem data; ${audit.legacyDaily} no censo diário legado; ${audit.overlapDays} dia(s) com possível sobreposição. Não somar as fontes sem conciliação.`;pipaMunicipalityGroups(rows,g);$("pipa-total").textContent=total;$("pipa-cities").textContent=Object.values(g).filter(x=>x>0).length;$("pipa-competence").textContent=m.split("-").reverse().join("/");$("pipa-updated").textContent=S.pipa.length?S.pipa[S.pipa.length-1].updated:"—";const entries=Object.entries(g).filter(([,q])=>q>0),max=Math.max(1,...entries.map(([,q])=>q));$("pipa-bars").innerHTML=entries.length?entries.map(([c,q])=>`<div class="bar-item"><div class="bar-value">${q}</div><div class="bar" style="height:${Math.max(5,q/max*100)}%"></div><div class="bar-label">${safe(c)}</div></div>`).join(""):'<span class="muted">Sem encaminhamentos nesta competência.</span>';$("pipa-table").innerHTML=[...S.pipa].reverse().map((r,idx)=>{
  const i=S.pipa.length-1-idx;
  const origin=r.date?"Datado — "+dateBR(r.date):"Histórico sem data";
  const status=r.cancelledAt?"Cancelado":"Ativo";
@@ -1637,7 +1811,7 @@ function renderIndicators(){fillMonthSelect("indicator-month");const m=$("indica
  if(!balanceAlert){balanceAlert=document.createElement("div");balanceAlert.id="indicator-balance-alert";balanceAlert.setAttribute("role","status");balanceAlert.className="indicator-coverage-alert";coverageAlert.insertAdjacentElement("afterend",balanceAlert)}
  balanceAlert.hidden=balanceWarnings.length===0;
  balanceAlert.textContent=balanceWarnings.length?"Conferência de consistência: "+balanceWarnings.map(w=>w.type==="balance"?w.date+": saldo esperado "+w.expected+", informado "+w.actual+" (diferença "+w.difference+").":w.type==="duplicate"?w.date+": "+w.occurrences+" lançamentos na mesma data.":w.date+": "+({"gap":"lacuna entre dias","invalid-count":"contagem inválida","invalid-date":"data inválida","not-comparable":"comparação impedida por data anterior duplicada ou inválida"}[w.type]||"verificar lançamento")+".").join(" ")+" Nenhum registro foi alterado automaticamente.":"";
- const overlaps=canguruSourceOverlap(m),inconsistencies=canguruConsistencyAudit(m);$("indicator-production").innerHTML=prod.map(x=>`<tr><th>${x[0]}</th><td>${x[1]}</td></tr>`).join("")+(overlaps.length?`<tr><td colspan="2" role="status"><strong>Auditoria Leito Canguru:</strong> ${overlaps.length} dia(s) com preenchimento simultâneo dos campos histórico e atual (${overlaps.map(r=>safe(dateBR(r.date))).join(", ")}). A soma exibida foi preservada; conferir os registros antes de concluir que há duplicidade.</td></tr>`:"")+(inconsistencies.length?`<tr><td colspan="2" role="status"><strong>Conferência de consistência:</strong> ${inconsistencies.length} dia(s) com altas para Leito Canguru superiores ao total de altas registrado (${inconsistencies.map(r=>safe(dateBR(r.date))).join(", ")}). Verificar classificação e lançamentos; nenhum valor foi alterado.</td></tr>`:"");const g={};S.pipa.filter(x=>!x.cancelledAt&&(x.date?monthOf(x.date):x.month)===m).forEach(r=>g[r.city]=(g[r.city]||0)+(+r.qty||0));$("indicator-pipa-cities").innerHTML=Object.entries(g).sort((a,b)=>b[1]-a[1]).map(([c,q])=>`<tr><td>${safe(c)}</td><td>${q}</td></tr>`).join("")||'<tr><td colspan="2">Sem dados PIPA por município.</td></tr>'}
+ const overlaps=canguruSourceOverlap(m),inconsistencies=canguruConsistencyAudit(m);$("indicator-production").innerHTML=prod.map(x=>`<tr><th>${x[0]}</th><td>${x[1]}</td></tr>`).join("")+(overlaps.length?`<tr><td colspan="2" role="status"><strong>Auditoria Leito Canguru:</strong> ${overlaps.length} dia(s) com preenchimento simultâneo dos campos histórico e atual (${overlaps.map(r=>safe(dateBR(r.date))).join(", ")}). A soma exibida foi preservada; conferir os registros antes de concluir que há duplicidade.</td></tr>`:"")+(inconsistencies.length?`<tr><td colspan="2" role="status"><strong>Conferência de consistência:</strong> ${inconsistencies.length} dia(s) com altas para Leito Canguru superiores ao total de altas registrado (${inconsistencies.map(r=>safe(dateBR(r.date))).join(", ")}). Verificar classificação e lançamentos; nenhum valor foi alterado.</td></tr>`:"");const g={};S.pipa.filter(x=>!x.cancelledAt&&(x.date?monthOf(x.date):x.month)===m).forEach(pipaMunicipalityAccumulator(g));$("indicator-pipa-cities").innerHTML=Object.entries(g).sort((a,b)=>b[1]-a[1]).map(([c,q])=>`<tr><td>${safe(c)}</td><td>${q}</td></tr>`).join("")||'<tr><td colspan="2">Sem dados PIPA por município.</td></tr>'}
 function renderComparison(){
  const current=currentMonth(),parts=current.split("-").map(Number),months=[];
  for(let offset=-2;offset<=0;offset++){const d=new Date(parts[0],parts[1]-1+offset,1);months.push(`${d.getFullYear()}-${pad(d.getMonth()+1)}`)}
@@ -2208,7 +2382,7 @@ async function runCloudflareFallbackDiagnostic(){
    out.innerHTML=`<strong>FALHOU:</strong> ${safe(e.message||"Não foi possível concluir o diagnóstico.")}`;
  }finally{btn.disabled=false}
 }
-function renderAll(){updateCloudReview();renderClock();populateBedSelects();renderDashboard();renderShift();renderDaily();renderBeds();renderMovements();renderChecklist();renderCare();renderPicc();renderPipa();renderPending();renderIndicators();renderComparison();renderDocs();renderSettings();renderAdmin();applyPermissions()}
+function renderAll(){updateCloudReview();renderClock();populateBedSelects();renderDashboard();renderShift();renderDaily();renderBeds();renderMovements();renderChecklist();renderCare();renderPicc();renderPipa();renderPending();renderIndicators();renderComparison();renderDocs();renderSettings();renderAdmin();if(typeof renderDietMap==="function")renderDietMap();applyPermissions()}
 document.querySelectorAll(".nav-item").forEach(btn=>btn.addEventListener("click",()=>{document.querySelectorAll(".nav-item").forEach(b=>b.classList.remove("active"));btn.classList.add("active");document.querySelectorAll(".view").forEach(v=>v.classList.add("hidden"));$("view-"+btn.dataset.view).classList.remove("hidden");$("page-title").textContent=btn.textContent;renderAll();if(btn.dataset.view==="administracao")loadAdminUsers();if(btn.dataset.view==="pendencias")loadSharedPending()}))
 $("admin-user-form").addEventListener("submit",async e=>{
  e.preventDefault();
@@ -2290,7 +2464,7 @@ $("bed-grid").addEventListener("click",e=>{
  else b.activeIsolation=true;
  save();
 });
-$("bed-form").addEventListener("submit",e=>{e.preventDefault();const b=S.beds.find(x=>x.n==+$("bed-number").value);if(!b)return;const status=$("bed-status").value,rn=$("bed-rn").value.trim();if(status==="Ocupado"&&!rn)return alert("Informe o identificador não nominal do RN antes de ocupar o leito.");if(status!=="Ocupado"&&rn)return alert("Leitos livres ou bloqueados não podem manter um identificador de RN. Confira a movimentação antes de salvar.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.rn!==rn)return alert("Substituição de RN em leito ocupado bloqueada. Registre a movimentação clínica e confira a ocupação.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.profile!==$("bed-profile").value)return alert("Para mudar o perfil assistencial sem deslocar o RN, use o formulário Alterar perfil assistencial.");if(status!=="Ocupado")delete b.activeIsolation;b.status=status;b.profile=$("bed-profile").value;b.rn=rn;b.note=$("bed-note").value.trim();save()})
+$("bed-form").addEventListener("submit",e=>{e.preventDefault();const b=S.beds.find(x=>x.n==+$("bed-number").value);if(!b)return;const status=$("bed-status").value,rn=$("bed-rn").value.trim();if(status==="Ocupado"&&!rn)return alert("Informe o identificador não nominal do RN antes de ocupar o leito.");if(status!=="Ocupado"&&rn)return alert("Leitos livres ou bloqueados não podem manter um identificador de RN. Confira a movimentação antes de salvar.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.rn!==rn)return alert("Substituição de RN em leito ocupado bloqueada. Registre a movimentação clínica e confira a ocupação.");if(b.status==="Ocupado"&&status==="Ocupado"&&b.profile!==$("bed-profile").value)return alert("Para mudar o perfil assistencial sem deslocar o RN, use o formulário Alterar perfil assistencial.");if(b.status!==status&&SESSION.authenticated&&SIASH_CLOUD.enabled&&SIASH_CLOUD.token&&(SIASH_CLOUD.syncing||cloudBaseSnapshot?.beds?.find(bed=>bed.n===b.n)?.status!==b.status))return alert("Aguarde a confirmação da ocupação atual no servidor antes de alterar novamente este leito.");if(b.status!==status)delete b.episodeId;if(status!=="Ocupado")delete b.activeIsolation;b.status=status;b.profile=$("bed-profile").value;b.rn=rn;b.note=$("bed-note").value.trim();save()})
 $("profile-form").addEventListener("submit",e=>{
  e.preventDefault();
  const n=+$("profile-bed").value,b=S.beds.find(x=>x.n===n);
@@ -2302,13 +2476,13 @@ $("profile-form").addEventListener("submit",e=>{
  b.profile=newp;
  const note=$("profile-note").value.trim();
  const when=new Date().toISOString(),baseRevision=SIASH_CLOUD.revision;
- S.profileHistory.push({when,baseRevision,bed:n,rn:b.rn,from:old,to:newp,note});
+ S.profileHistory.push({when,baseRevision,bed:n,rn:b.rn,from:old,to:newp,note,...(b.episodeId?{episodeId:b.episodeId}:{})});
  addBedShiftEvent({when,baseRevision,type:"Alteração de perfil assistencial",bed:String(n),text:`Perfil alterado de ${old} para ${newp}, sem mudança física de leito.`});
  $("profile-note").value="";
  save();
  alert(`Perfil do RN no Leito ${pad(n)} alterado para ${newp}. O RN permaneceu no mesmo leito.`);
 })
-$("move-bed-form").addEventListener("submit",e=>{e.preventDefault();const o=+$("move-origin").value,t=+$("move-target").value;if(!o||!t||o===t)return alert("Selecione leitos diferentes.");const a=S.beds.find(x=>x.n===o),b=S.beds.find(x=>x.n===t);if(a.status!=="Ocupado")return alert("O leito de origem precisa estar ocupado.");if(!String(a.rn||"").trim())return alert("Identifique o RN no leito de origem antes de remanejar.");if(b.status!=="Livre")return alert("O leito de destino precisa estar livre.");const rn=a.rn,profile=a.profile;if(!window.confirm(`Confirmar remanejamento físico?\nRN: ${rn}\nOrigem: leito ${pad(o)}\nDestino: leito ${pad(t)} (Livre)\nPerfil preservado: ${profile}`))return;if(a.activeIsolation)b.activeIsolation=true;else delete b.activeIsolation;delete a.activeIsolation;b.status="Ocupado";b.rn=rn;b.profile=profile;b.note=$("move-note").value.trim()||`Remanejado do leito ${o}`;a.status="Livre";a.rn="";a.note="";a.profile="Intensivo";const when=new Date().toISOString(),baseRevision=SIASH_CLOUD.revision;
+$("move-bed-form").addEventListener("submit",e=>{e.preventDefault();const o=+$("move-origin").value,t=+$("move-target").value;if(!o||!t||o===t)return alert("Selecione leitos diferentes.");const a=S.beds.find(x=>x.n===o),b=S.beds.find(x=>x.n===t);if(a.status!=="Ocupado")return alert("O leito de origem precisa estar ocupado.");if(!String(a.rn||"").trim())return alert("Identifique o RN no leito de origem antes de remanejar.");if(b.status!=="Livre")return alert("O leito de destino precisa estar livre.");const rn=a.rn,profile=a.profile;if(!window.confirm(`Confirmar remanejamento físico?\nRN: ${rn}\nOrigem: leito ${pad(o)}\nDestino: leito ${pad(t)} (Livre)\nPerfil preservado: ${profile}`))return;if(a.activeIsolation)b.activeIsolation=true;else delete b.activeIsolation;delete a.activeIsolation;if(a.episodeId)b.episodeId=a.episodeId;else delete b.episodeId;delete a.episodeId;b.status="Ocupado";b.rn=rn;b.profile=profile;b.note=$("move-note").value.trim()||`Remanejado do leito ${o}`;a.status="Livre";a.rn="";a.note="";a.profile="Intensivo";const when=new Date().toISOString(),baseRevision=SIASH_CLOUD.revision;
  S.bedMoves.push({when,baseRevision,origin:o,target:t,rn,profile,note:$("move-note").value.trim()});addBedShiftEvent({when,baseRevision,type:"Remanejamento físico de leito",bed:String(t),text:`RN remanejado fisicamente do leito ${o} para o leito ${t}, mantendo perfil ${profile}.`});$("move-note").value="";save();alert("Remanejamento físico registrado. O perfil assistencial do RN foi mantido.")})
 $("mv-type").addEventListener("change",updateMovementFields)
 $("movement-form").addEventListener("submit",e=>{e.preventDefault();S.movements.push({when:nowBR(),type:$("mv-type").value,bedtype:$("mv-bedtype").value,context:$("mv-context").disabled?"":$("mv-context").value.trim(),note:$("mv-note").value.trim()});$("mv-note").value="";save()})
@@ -2503,5 +2677,6 @@ $("doc-access-form")?.addEventListener("submit",e=>{
  const sec=securityState()||{};sec.docAccess=sec.docAccess||{};sec.docAccess[user]={sector,level};setSecurityState(sec);
  auditAdmin(`Acesso documental definido: ${user} · ${sector} · ${level}`);renderDocAccessList();showToast("Acesso documental salvo",1200);
 });
+if(typeof initDietMap==="function")initDietMap();
 renderAll();
 // v0.12.8 — base consolidada: cadastro assistido de novos documentos + conferência técnica em janela; preserva todas as regras v0.12.5.

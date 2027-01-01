@@ -56,9 +56,11 @@ function validateClinicalBundle(old, next, revision, moves, profiles){
   if(!Number.isSafeInteger(baseRevision)||baseRevision!==revision||
      typeof when!=="string"||!Number.isFinite(Date.parse(when))||new Date(when).toISOString()!==when||
      typeof note!=="string"||typeof rn!=="string"||!rn.trim())return failure;
-  const data=move?{origin:h.origin,target:h.target,profile:h.profile}:{bed:h.bed,from:h.from,to:h.to};
+  const data=move?{origin:h.origin,target:h.target,profile:h.profile,...(h.episodeId!==undefined?{episodeId:h.episodeId}:{})}:{bed:h.bed,from:h.from,to:h.to,...(h.episodeId!==undefined?{episodeId:h.episodeId}:{})};
   if(!same(h,{when,baseRevision,rn,note,...data}))return failure;
   const origin=move?h.origin:h.bed, target=move?h.target:h.bed;
+  const sourceBed=(old.beds||[]).find(row=>row?.n===origin);
+  if(h.episodeId!==undefined&&(!/^[0-9a-f-]{36}$/i.test(String(h.episodeId))||sourceBed?.episodeId!==h.episodeId))return failure;
   if(!validBedNumber(origin)||!validBedNumber(target))return failure;
   const event={when,baseRevision,bed:String(target),type:move?moveType:profileType,
     text:move?`RN remanejado fisicamente do leito ${origin} para o leito ${target}, mantendo perfil ${h.profile}.`:
@@ -69,11 +71,14 @@ function validateClinicalBundle(old, next, revision, moves, profiles){
   const expected=structuredClone(old.beds);
   const a=expected.find(b=>b.n===origin), b=expected.find(b=>b.n===target);
   if(move){
-    const known=["n","status","profile","rn","note","isolation","activeIsolation"];
+    const known=["n","status","profile","rn","note","isolation","activeIsolation","episodeId"];
     if([a,b].some(row=>Object.keys(row).some(k=>!known.includes(k))))return failure;
     if(a.activeIsolation)b.activeIsolation=true;
     else delete b.activeIsolation;
     delete a.activeIsolation;
+    // Only the authoritative origin episode may follow a validated physical transfer.
+    if(a.episodeId)b.episodeId=a.episodeId;else delete b.episodeId;
+    delete a.episodeId;
     Object.assign(b,{status:"Ocupado",rn,profile:h.profile,note:note||`Remanejado do leito ${origin}`});
     Object.assign(a,{status:"Livre",rn:"",profile:"Intensivo",note:""});
   }else a.profile=h.to;

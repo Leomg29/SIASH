@@ -8,6 +8,8 @@ const path = require("path");
 const fs = require("fs");
 const crypto=require("node:crypto");
 const docsGuard=require("./docs-governance-integrity.cjs");
+const siashApiAccessSql=require("./siash-api-access.cjs");
+const withPgBootstrapTransaction=require("./postgres-bootstrap-transaction.cjs");
 const os = require("os");
 const { execFile } = require("child_process");
 const { promisify, isDeepStrictEqual } = require("util");
@@ -15,14 +17,14 @@ const execFileAsync = promisify(execFile);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const DATABASE_URL = process.env.DATABASE_URL;
 const JWT_SECRET = process.env.JWT_SECRET;
-if (!DATABASE_URL) throw new Error("DATABASE_URL não configurada.");
 if (!JWT_SECRET || JWT_SECRET.length < 32) throw new Error("JWT_SECRET deve ter pelo menos 32 caracteres.");
 
-const pool = new Pool({
-  connectionString: DATABASE_URL,
-  ssl: process.env.PGSSLMODE === "disable" ? false : { rejectUnauthorized: false }
+const {postgresConfig}=require("./postgres-config.cjs");
+const pool=new Pool(postgresConfig());
+pool.on("error",()=>{
+  // pg removes a failed idle client. Never log the client or credentials.
+  console.warn("Conexão PostgreSQL ociosa encerrada; o pool poderá reconectar.");
 });
 
 app.use(express.json({ limit: "25mb" }));
@@ -30,7 +32,8 @@ app.use(express.raw({ type: "application/octet-stream", limit: "40mb" }));
 
 const shiftRecovery=require("./shift-recovery.cjs")(JWT_SECRET);
 async function initDb(){
-  await pool.query(`
+  await withPgBootstrapTransaction(pool, async client => {
+    await client.query(`
     CREATE TABLE IF NOT EXISTS siash_users(
       username TEXT PRIMARY KEY,
       password_hash TEXT NOT NULL,
@@ -80,7 +83,7 @@ async function initDb(){
       occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       details JSONB NOT NULL DEFAULT '{}'::jsonb
     );
-    CREATE OR REPLACE FUNCTION siash_docs_audit_no_mutation() RETURNS trigger LANGUAGE plpgsql AS $docaudit$
+    CREATE OR REPLACE FUNCTION siash_docs_audit_no_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $docaudit$
     BEGIN RAISE EXCEPTION 'Document publication audit is append-only'; END $docaudit$;
     DROP TRIGGER IF EXISTS siash_doc_publication_immutable ON siash_doc_publication_audit;
     CREATE TRIGGER siash_doc_publication_immutable BEFORE UPDATE OR DELETE ON siash_doc_publication_audit
@@ -104,7 +107,7 @@ async function initDb(){
       updated_by TEXT,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       completed_at TIMESTAMPTZ,
-      legacy_key TEXT UNIQUE
+      legacy_key TEXT
     );
     ALTER TABLE siash_pending_tasks ADD COLUMN IF NOT EXISTS legacy_key TEXT;
     CREATE UNIQUE INDEX IF NOT EXISTS siash_pending_legacy_key_unique ON siash_pending_tasks(legacy_key);
@@ -136,7 +139,7 @@ async function initDb(){
       reason TEXT NOT NULL,
       state_revision BIGINT NOT NULL
     );
-    CREATE OR REPLACE FUNCTION siash_pipa_rectification_no_mutation() RETURNS trigger LANGUAGE plpgsql AS $pipa_immutable$
+    CREATE OR REPLACE FUNCTION siash_pipa_rectification_no_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $pipa_immutable$
     BEGIN RAISE EXCEPTION 'PIPA rectification audit is append-only'; END $pipa_immutable$;
     DROP TRIGGER IF EXISTS siash_pipa_rectification_immutable ON siash_pipa_rectification_audit;
     CREATE TRIGGER siash_pipa_rectification_immutable BEFORE UPDATE OR DELETE ON siash_pipa_rectification_audit
@@ -178,7 +181,7 @@ async function initDb(){
       details JSONB NOT NULL DEFAULT '{}'::jsonb
     );
     CREATE INDEX IF NOT EXISTS siash_census_late_events_protocol_idx ON siash_census_late_events(protocol,id);
-    CREATE OR REPLACE FUNCTION siash_census_late_no_mutation() RETURNS trigger LANGUAGE plpgsql AS $late$
+    CREATE OR REPLACE FUNCTION siash_census_late_no_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $late$
     BEGIN RAISE EXCEPTION 'Clinical late census audit is append-only'; END $late$;
     DROP TRIGGER IF EXISTS siash_census_late_requests_immutable ON siash_census_late_requests;
     CREATE TRIGGER siash_census_late_requests_immutable BEFORE UPDATE OR DELETE ON siash_census_late_requests FOR EACH ROW EXECUTE FUNCTION siash_census_late_no_mutation();
@@ -192,7 +195,7 @@ async function initDb(){
       details JSONB
     );
   `);
-  await pool.query(`DO $role$ DECLARE item record; BEGIN
+    await client.query(`DO $role$ DECLARE item record; BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='siash_users'::regclass
       AND conname='siash_users_role_check'
       AND pg_get_constraintdef(oid) LIKE '%clinical_supervisor%') THEN
@@ -203,7 +206,13 @@ async function initDb(){
         CHECK(role IN ('owner','operational','clinical_supervisor'));
     END IF;
   END $role$;`);
-  await pool.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql"),"utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,"migrations/009419_shift_recovery.sql"),"utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,"migrations/009420_pending_task_index_dedup.sql"),"utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,"migrations/009421_diet_episode_confirmation.sql"),"utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,"migrations/009422_diet_episode_identity_changes.sql"),"utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,"migrations/009423_harden_existing_trigger_functions.sql"),"utf8"));
+    await client.query(siashApiAccessSql);
+  });
 }
 const STRONG_PASSWORD=/[!@#$%^&*._-]/;
 function validNewPassword(password){return typeof password==="string"&&password.length>=10&&password.length<=128&&STRONG_PASSWORD.test(password)}
@@ -246,8 +255,12 @@ async function audit(username,action,details=null){
 }
 
 app.get("/api/health", async (req,res)=>{
-  const users = await pool.query("SELECT COUNT(*)::int n FROM siash_users");
-  res.json({ok:true,configured:users.rows[0].n>0});
+  try{
+    const users=await pool.query({text:"SELECT EXISTS(SELECT 1 FROM siash_users) AS configured",query_timeout:3000});
+    return res.json({ok:true,configured:users.rows[0].configured});
+  }catch{
+    return res.status(503).json({ok:false});
+  }
 });
 
 app.post("/api/bootstrap", async(req,res)=>{
@@ -547,6 +560,11 @@ app.put("/api/state",auth,async(req,res)=>{
     const {validateBedMovementMutation}=require("./bed-movement-integrity.cjs");
     const bedAudit=validateBedMovementMutation(cur.rows[0].payload,payload,current);
     if(!bedAudit.ok){await client.query("ROLLBACK");return res.status(422).json({error:bedAudit.code,path:bedAudit.path,message:"Integridade de leitos e movimentações: operação rejeitada; confira os dados sem modificar históricos."});}
+    const {stampDietEpisodes}=require("./diet-episode.cjs");
+    const dietEpisodeStamps=legacyDailyRecovery?[]:stampDietEpisodes(cur.rows[0].payload?.state,payload.state);
+    const {validateDietMutation}=require("./diet-map-integrity.cjs");
+    const dietError=validateDietMutation(cur.rows[0].payload?.state,payload.state||{},req.user.u);
+    if(dietError){await client.query("ROLLBACK");return res.status(422).json({error:dietError});}
     // Authoritative event identity and provenance are assigned only after integrity validation.
     const {stampNewEvents}=require("./bed-movement-integrity.cjs");
     const officialTime=new Date();
@@ -609,13 +627,106 @@ app.put("/api/state",auth,async(req,res)=>{
     await client.query("INSERT INTO siash_state_history(payload,saved_by,reason) VALUES($1,$2,$3)",[cur.rows[0].payload,req.user.u,historyReason]);
     const updated=await client.query("UPDATE siash_state SET payload=$1,updated_at=NOW(),updated_by=$2,revision=revision+1 WHERE id=1 RETURNING revision,updated_at",[payload,req.user.u]);
     await client.query("COMMIT");
-    return res.json({ok:true,shiftProof:shiftRecovery.issue(req.user.u,payload.state,updated.rows[0].revision),census_conference_stamps:newDaily.filter(d=>d?.censusConference&&!oldDaily.find(o=>o?.date===d.date)?.censusConference).map(d=>({date:d.date,conference:d.censusConference})),shift_event_stamps:shiftEventStamps,picc_event_stamps:piccEventStamps,bed_event_stamps:Object.fromEntries(["bedMoves","profileHistory","movements"].map(key=>[key,(payload.state?.[key]||[]).slice((cur.rows[0].payload?.state?.[key]||[]).length).map((event,i)=>({index:i+(cur.rows[0].payload?.state?.[key]||[]).length,event}))])),revision:Number(updated.rows[0].revision),updated_at:updated.rows[0].updated_at,pipa_cancellations:pipaAudit.events.map(e=>({index:e.index,cancelledAt:payload.state.pipa[e.index].cancelledAt,cancelledBy:req.user.u,cancelReason:payload.state.pipa[e.index].cancelReason}))});
+    return res.json({ok:true,diet_episode_stamps:dietEpisodeStamps,shiftProof:shiftRecovery.issue(req.user.u,payload.state,updated.rows[0].revision),census_conference_stamps:newDaily.filter(d=>d?.censusConference&&!oldDaily.find(o=>o?.date===d.date)?.censusConference).map(d=>({date:d.date,conference:d.censusConference})),shift_event_stamps:shiftEventStamps,picc_event_stamps:piccEventStamps,bed_event_stamps:Object.fromEntries(["bedMoves","profileHistory","movements"].map(key=>[key,(payload.state?.[key]||[]).slice((cur.rows[0].payload?.state?.[key]||[]).length).map((event,i)=>({index:i+(cur.rows[0].payload?.state?.[key]||[]).length,event}))])),revision:Number(updated.rows[0].revision),updated_at:updated.rows[0].updated_at,pipa_cancellations:pipaAudit.events.map(e=>({index:e.index,cancelledAt:payload.state.pipa[e.index].cancelledAt,cancelledBy:req.user.u,cancelReason:payload.state.pipa[e.index].cancelReason}))});
   }catch(e){
     try{await client.query("ROLLBACK")}catch(_){}
     console.error("state transaction failed",e.code||"unknown");
     return res.status(503).json({error:"Persistência não confirmada. Confira a revisão antes de reenviar."});
   }finally{client.release()}
 });
+
+// Explicit, append-only confirmation for a legacy occupied admission lacking a trusted episode id.
+app.post("/api/diet/episodes/confirm",auth,async(req,res)=>{
+ if(!["operational","clinical_supervisor"].includes(req.user.r))
+  return res.status(403).json({error:"DIET_EPISODE_CONFIRMATION_ROLE_REQUIRED"});
+ const bedNumber=Number(req.body?.bed_number);
+ const rn=typeof req.body?.rn_identifier==="string"?req.body.rn_identifier.trim():"";
+ const reason=typeof req.body?.reason==="string"?req.body.reason.trim():"";
+ const base=Number(req.body?.base_revision);
+ if(!Number.isSafeInteger(base)||base<1)return res.status(428).json({error:"DIET_EPISODE_BASE_REVISION_REQUIRED"});
+ if(!Number.isInteger(bedNumber)||bedNumber<1||bedNumber>10||rn.length<1||rn.length>120||reason.length<10||reason.length>1000)
+  return res.status(422).json({error:"DIET_EPISODE_CONFIRMATION_INVALID"});
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const current=await client.query("SELECT payload,revision FROM siash_state WHERE id=1 FOR UPDATE");
+  if(!current.rows.length||Number(current.rows[0].revision)!==base){
+   await client.query("ROLLBACK");
+   return res.status(409).json({error:"DIET_EPISODE_REVISION_CONFLICT",conflict:true,current_revision:current.rows[0]?.revision??null});
+  }
+  const payload=current.rows[0].payload;
+  const beds=payload?.state?.beds;
+  if(!Array.isArray(beds)){await client.query("ROLLBACK");return res.status(422).json({error:"DIET_EPISODE_BEDS_UNAVAILABLE"});}
+  const bed=beds.find(item=>Number(item?.n)===bedNumber);
+  if(!bed||bed.status!=="Ocupado"||typeof bed.rn!=="string"||bed.rn.trim()!==rn){
+   await client.query("ROLLBACK");return res.status(409).json({error:"DIET_EPISODE_OCCUPANCY_CHANGED"});
+  }
+  if(bed.episodeId){await client.query("ROLLBACK");return res.status(409).json({error:"DIET_EPISODE_ALREADY_CONFIRMED",episode_id:bed.episodeId});}
+  if(beds.some(item=>item!==bed&&item?.status==="Ocupado"&&String(item.rn||"").trim()===rn)){
+   await client.query("ROLLBACK");return res.status(422).json({error:"DIET_EPISODE_OCCUPANCY_AMBIGUOUS"});
+  }
+  const episodeId=crypto.randomUUID(),auditId=crypto.randomUUID(),before=JSON.parse(JSON.stringify(bed));
+  bed.episodeId=episodeId;
+  const after=JSON.parse(JSON.stringify(bed)),nextRevision=base+1;
+  await client.query("INSERT INTO siash_state_history(payload,saved_by,reason) VALUES($1,$2,$3)",
+   [current.rows[0].payload,req.user.u,JSON.stringify({action:"diet-episode-legacy-confirmation",bed:bedNumber,episodeId,reason})]);
+  await client.query("INSERT INTO siash_diet_episode_confirmations(id,episode_id,username,bed_number,rn_identifier,reason,state_revision,bed_before,bed_after) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+   [auditId,episodeId,req.user.u,bedNumber,rn,reason,nextRevision,before,after]);
+  const saved=await client.query("UPDATE siash_state SET payload=$1,updated_at=NOW(),updated_by=$2,revision=revision+1 WHERE id=1 RETURNING revision,updated_at",
+   [payload,req.user.u]);
+  await client.query("COMMIT");
+  return res.json({ok:true,bed_number:bedNumber,episode_id:episodeId,confirmed_by:req.user.u,confirmed_at:new Date().toISOString(),revision:Number(saved.rows[0].revision),updated_at:saved.rows[0].updated_at,audit_id:auditId});
+ }catch(error){
+  try{await client.query("ROLLBACK")}catch(_){}
+  console.error("diet episode confirmation failed",error.code||"unknown");
+  return res.status(503).json({error:"Não foi possível confirmar a internação legada. Nenhuma alteração foi aplicada."});
+ }finally{client.release()}
+});
+app.post("/api/diet/episodes/identity",auth,async(req,res)=>{
+ if(!["operational","clinical_supervisor"].includes(req.user.r))
+  return res.status(403).json({error:"DIET_IDENTITY_CHANGE_ROLE_REQUIRED"});
+ const bedNumber=Number(req.body?.bed_number),episodeId=typeof req.body?.episode_id==="string"?req.body.episode_id.trim():"";
+ const previousIdentifier=typeof req.body?.previous_identifier==="string"?req.body.previous_identifier.trim():"";
+ const newIdentifier=typeof req.body?.new_identifier==="string"?req.body.new_identifier.trim():"";
+ const reason=typeof req.body?.reason==="string"?req.body.reason.trim():"",base=Number(req.body?.base_revision);
+ if(!Number.isSafeInteger(base)||base<1)return res.status(428).json({error:"DIET_IDENTITY_BASE_REVISION_REQUIRED"});
+ if(!Number.isInteger(bedNumber)||bedNumber<1||bedNumber>10||!/^[0-9a-f-]{36}$/i.test(episodeId)||previousIdentifier.length<1||previousIdentifier.length>120||newIdentifier.length<2||newIdentifier.length>120||reason.length<10||reason.length>1000||newIdentifier===previousIdentifier)
+  return res.status(422).json({error:"DIET_IDENTITY_CHANGE_INVALID"});
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const current=await client.query("SELECT payload,revision FROM siash_state WHERE id=1 FOR UPDATE");
+  if(!current.rows.length||Number(current.rows[0].revision)!==base){await client.query("ROLLBACK");return res.status(409).json({error:"DIET_IDENTITY_REVISION_CONFLICT",conflict:true,current_revision:current.rows[0]?.revision??null});}
+  const payload=current.rows[0].payload,beds=payload?.state?.beds;
+  if(!Array.isArray(beds)){await client.query("ROLLBACK");return res.status(422).json({error:"DIET_IDENTITY_BEDS_UNAVAILABLE"});}
+  const verdict=require("./diet-identity.cjs").validateDietIdentityRename({beds,bedNumber,episodeId,previousIdentifier,newIdentifier,reason});
+  if(!verdict.ok){await client.query("ROLLBACK");return res.status(verdict.status||422).json({error:verdict.code});}
+  const bed=verdict.bed,before=JSON.parse(JSON.stringify(bed));
+  bed.rn=newIdentifier;
+  const after=JSON.parse(JSON.stringify(bed)),nextRevision=base+1,auditId=crypto.randomUUID();
+  await client.query("INSERT INTO siash_state_history(payload,saved_by,reason) VALUES($1,$2,$3)",[current.rows[0].payload,req.user.u,JSON.stringify({action:"diet-episode-identity-change",bed:bedNumber,episodeId,previousIdentifier,newIdentifier,reason})]);
+  await client.query("INSERT INTO siash_diet_episode_identity_changes(id,episode_id,username,bed_number,previous_identifier,new_identifier,reason,state_revision,bed_before,bed_after) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",[auditId,episodeId,req.user.u,bedNumber,previousIdentifier,newIdentifier,reason,nextRevision,before,after]);
+  const saved=await client.query("UPDATE siash_state SET payload=$1,updated_at=NOW(),updated_by=$2,revision=revision+1 WHERE id=1 RETURNING revision,updated_at",[payload,req.user.u]);
+  await client.query("COMMIT");
+  return res.json({ok:true,bed_number:bedNumber,episode_id:episodeId,previous_identifier:previousIdentifier,new_identifier:newIdentifier,changed_by:req.user.u,changed_at:new Date().toISOString(),revision:Number(saved.rows[0].revision),updated_at:saved.rows[0].updated_at,audit_id:auditId});
+ }catch(error){try{await client.query("ROLLBACK")}catch(_){}console.error("diet episode identity change failed",error.code||"unknown");return res.status(503).json({error:"Não foi possível atualizar a identificação. Nenhuma alteração foi aplicada."});}
+ finally{client.release()}
+});
+app.get("/api/diet/episodes/identity-history",auth,async(req,res)=>{
+ if(!["operational","clinical_supervisor"].includes(req.user.r))return res.status(403).json({error:"DIET_IDENTITY_CHANGE_ROLE_REQUIRED"});
+ try{const q=await pool.query("SELECT id,episode_id,username,bed_number,previous_identifier,new_identifier,reason,state_revision,changed_at FROM siash_diet_episode_identity_changes ORDER BY changed_at DESC,id DESC LIMIT 200");return res.json({events:q.rows});}
+ catch(_){return res.status(503).json({error:"Histórico de alterações de identificação indisponível."});}
+});
+
+app.get("/api/diet/episodes/confirmations",auth,async(req,res)=>{
+ if(!["operational","clinical_supervisor"].includes(req.user.r))
+  return res.status(403).json({error:"DIET_EPISODE_CONFIRMATION_ROLE_REQUIRED"});
+ try{
+  const q=await pool.query("SELECT id,episode_id,username,bed_number,rn_identifier,reason,state_revision,confirmed_at FROM siash_diet_episode_confirmations ORDER BY confirmed_at DESC,id DESC LIMIT 200");
+  return res.json({events:q.rows});
+ }catch(_){return res.status(503).json({error:"Histórico de confirmações indisponível."});}
+});
+
 // Complementary correction: append-only audit; never mutates an original PIPA row.
 app.post("/api/pipa/rectifications",auth,async(req,res)=>{
  const base=Number(req.body?.base_revision),index=req.body?.record_index;
@@ -648,6 +759,11 @@ app.put("/api/state/init",auth,async(req,res)=>{
     return res.status(400).json({error:"Estado inválido."});
   if(req.user.r!=="owner"&&structuralChange({},payload))return res.status(403).json({error:"OWNER_REQUIRED"});
   if(Array.isArray(payload.state?.daily)&&invalidVmCensus([],payload.state.daily))return res.status(422).json(vmCensusError);
+  // Initial imports cannot establish a trusted admission identity or emit diets.
+  if(Array.isArray(payload.state?.beds)){for(const bed of payload.state.beds)if(bed&&typeof bed==="object")delete bed.episodeId;}
+  if(payload.state?.dietMaps!==undefined||payload.state?.dietMapHistory!==undefined){
+    if(![payload.state.dietMaps,payload.state.dietMapHistory].every(x=>x===undefined||Array.isArray(x)&&x.length===0))return res.status(422).json({error:"DIET_INITIAL_IMPORT_REQUIRES_REVIEW"});
+  }
   // Inicialização atômica: dois usuários não podem criar simultaneamente o estado central.
   const created=await pool.query(
     "INSERT INTO siash_state(id,payload,updated_by) VALUES(1,$1,$2) ON CONFLICT (id) DO NOTHING RETURNING revision",

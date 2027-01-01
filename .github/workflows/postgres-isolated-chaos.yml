@@ -43,6 +43,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Password and midnight census safety regressions
         run: node --test tests/auth-password.test.cjs tests/census-midnight.test.cjs
+      # Executes only in the isolated local PostgreSQL job; other broad suites skip it safely.
+      - name: PostgreSQL bootstrap hardening regression
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          SIASH_BOOTSTRAP_HARDENING_CI=1 node --test tests/postgres-bootstrap-hardening.test.cjs
       - name: Isolated real PostgreSQL chaos suite
         run: |
           psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
@@ -109,3 +114,11 @@ jobs:
         run: |
           psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
           node --test tests/legacy-recovery-races.test.cjs
+      - name: Diet map central persistence and browser integrity
+        run: |
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/diet-episode.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/diet-identity.test.cjs
+          psql "postgres://siash_ci:siash_ci@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE siash_ci WITH (FORCE)' -c 'CREATE DATABASE siash_ci'
+          node --test tests/diet-map-central.test.cjs
