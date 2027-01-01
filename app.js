@@ -845,10 +845,17 @@ async function showCloudConflictPanel(){
     // Narrow, read-only acceptance path: only the confirmed 5→6 move, with
     // matching server episode identity at the destination and an empty origin.
     const localProfile=(local.profileHistory||[]).at(-1);
-    const verifiedMove=staleProfileAgainstMove&&Number(localProfile?.bed)===5
+    // The historical move event may predate episodeId stamping. Prove continuity
+    // by carrying the trusted source-bed episode identity from the base snapshot
+    // to the occupied destination, and matching the audited move's RN identifier.
+    const baseOriginBed=base?.beds?.find(b=>Number(b.n)===5);
+    const expectedEpisodeId=baseOriginBed?.episodeId;
+    const verifiedMove=staleProfileAgainstMove&&Number(localProfile?.bed)===5&&
+      !!expectedEpisodeId&&baseOriginBed?.status==="Ocupado"&&
+      baseOriginBed?.rn===localProfile?.rn
      ?serverMoves.find(move=>Number(move.origin)===5&&Number(move.target)===6&&
-       !!move.episodeId&&remoteState.beds?.find(b=>Number(b.n)===6)?.status==="Ocupado"&&
-       remoteState.beds?.find(b=>Number(b.n)===6)?.episodeId===move.episodeId&&
+       move.rn===baseOriginBed.rn&&remoteState.beds?.find(b=>Number(b.n)===6)?.status==="Ocupado"&&
+       remoteState.beds?.find(b=>Number(b.n)===6)?.episodeId===expectedEpisodeId&&
        remoteState.beds?.find(b=>Number(b.n)===5)?.status!=="Ocupado")
      :null;
     if(verifiedMove&&resolutions){
@@ -865,11 +872,11 @@ async function showCloudConflictPanel(){
         throw Error("A versão central mudou; consulte novamente antes de aceitar.");
        const latestMove=(latest.payload.state.bedMoves||[]).slice(base?.bedMoves?.length||0)
         .find(move=>Number(move.origin)===5&&Number(move.target)===6&&
-         move.episodeId===verifiedMove.episodeId);
+         move.rn===baseOriginBed?.rn);
        const latestOrigin=latest.payload.state.beds?.find(b=>Number(b.n)===5);
        const latestDestination=latest.payload.state.beds?.find(b=>Number(b.n)===6);
        if(!latestMove||latestOrigin?.status==="Ocupado"||latestDestination?.status!=="Ocupado"||
-          !latestMove.episodeId||latestDestination.episodeId!==latestMove.episodeId)
+          !expectedEpisodeId||latestDestination.episodeId!==expectedEpisodeId)
         throw Error("A continuidade técnica do episódio no leito de destino não foi comprovada.");
        if(!await clearCloudDraft(pending,latest.payload.state,{submittedState:pending.state,preserveOriginal:true}))
         throw Error("Não foi possível preservar o rascunho original.");
