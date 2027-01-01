@@ -139,7 +139,7 @@ function renderDietIdentityRename(){
  const user=typeof SESSION!=="undefined"?SESSION.user:"";
  const cloud=typeof SIASH_CLOUD!=="undefined"?SIASH_CLOUD:null;
  const allowed=["operational","clinical_supervisor"].includes(role);
- const synchronized=!!(cloud&&cloud.enabled&&cloud.token&&!cloud.syncing&&!cloud.conflict&&!cloudPending()&&Number.isSafeInteger(cloud.revision)&&cloudBaseUser===user&&cloudStatesEqual(S,cloudBaseSnapshot));
+ const synchronized=!!(cloud&&cloud.enabled&&cloud.token&&!cloud.syncing&&!cloud.conflict&&Number.isSafeInteger(cloud.revision)&&cloudBaseUser===user&&cloudStatesEqual(S,cloudBaseSnapshot));
  button.disabled=!allowed||!chosen||!synchronized;
  if(status&&!allowed)status.textContent="Ação disponível para usuários operacionais e supervisores clínicos.";
  else if(status&&!synchronized)status.textContent="Atualização bloqueada: confirme a sincronização com o servidor.";
@@ -154,7 +154,7 @@ async function renameDietEpisodeIdentity(){
  if(newName.length<2||newName.length>120||newName===oldName)return alert("Informe o nome definitivo, diferente da identificação atual, com até 120 caracteres.");
  if(justification.length<10||justification.length>1000)return alert("Informe justificativa entre 10 e 1000 caracteres.");
  if(!["operational","clinical_supervisor"].includes(SESSION.role))return alert("Perfil sem autorização para atualizar a identificação.");
- if(!SIASH_CLOUD.token||SIASH_CLOUD.syncing||SIASH_CLOUD.conflict||cloudPending()||cloudBaseUser!==SESSION.user||!Number.isSafeInteger(SIASH_CLOUD.revision)||!cloudStatesEqual(S,cloudBaseSnapshot))return alert("Sincronização pendente ou revisão não confirmada. Preserve os dados e atualize a sessão.");
+ if(!SIASH_CLOUD.token||SIASH_CLOUD.syncing||SIASH_CLOUD.conflict||cloudBaseUser!==SESSION.user||!Number.isSafeInteger(SIASH_CLOUD.revision)||!cloudStatesEqual(S,cloudBaseSnapshot))return alert("Sincronização pendente ou revisão não confirmada. Preserve os dados e atualize a sessão.");
  if(!confirm("Confirma que o registro civil foi apresentado e conferido pela equipe? O nome será atualizado no mesmo episódio, sem alta ou nova admissão."))return;
  button.disabled=true;if(status)status.textContent="Registrando atualização auditada no servidor…";
  const sessionUser=SESSION.user,base=SIASH_CLOUD.revision,episodeId=bed.episodeId;
@@ -203,7 +203,7 @@ function renderLegacyConfirmation(){
  const chosen=eligible.find(b=>String(b.n)===select.value);
  rn.value=chosen?String(chosen.rn).trim():"";
  const roleAllowed=["operational","clinical_supervisor"].includes(SESSION.role);
- const synchronized=typeof SIASH_CLOUD!=="undefined"&&SIASH_CLOUD.enabled&&SIASH_CLOUD.token&&!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&!cloudPending()&&
+ const synchronized=typeof SIASH_CLOUD!=="undefined"&&SIASH_CLOUD.enabled&&SIASH_CLOUD.token&&!SIASH_CLOUD.syncing&&!SIASH_CLOUD.conflict&&
   Number.isSafeInteger(SIASH_CLOUD.revision)&&cloudBaseUser===SESSION.user&&cloudStatesEqual(S,cloudBaseSnapshot);
  button.disabled=!roleAllowed||!chosen||!synchronized;
  if(status&&!roleAllowed)status.textContent="Ação disponível apenas para usuários com perfil operacional e supervisores clínicos.";
@@ -218,7 +218,7 @@ async function confirmLegacyEpisode(){
  if(!bed||bed.status!=="Ocupado"||bed.episodeId||!String(bed.rn||"").trim())return alert("Ocupação mudou. Atualize o estado e confira o leito.");
  if(justification.length<10||justification.length>1000)return alert("Informe justificativa entre 10 e 1000 caracteres.");
  if(!["operational","clinical_supervisor"].includes(SESSION.role))return alert("Perfil sem autorização para confirmar internação legada.");
- if(!SIASH_CLOUD.token||SIASH_CLOUD.syncing||SIASH_CLOUD.conflict||cloudPending()||cloudBaseUser!==SESSION.user||
+ if(!SIASH_CLOUD.token||SIASH_CLOUD.syncing||SIASH_CLOUD.conflict||cloudBaseUser!==SESSION.user||
   !Number.isSafeInteger(SIASH_CLOUD.revision)||!cloudStatesEqual(S,cloudBaseSnapshot))return alert("Sincronização pendente ou revisão não confirmada. Preserve os dados e atualize a sessão.");
  if(!confirm("Confirma que conferiu o censo, o leito e a internação ativa? A ação criará apenas a identidade técnica e um registro de auditoria imutável."))return;
  button.disabled=true;if(status)status.textContent="Registrando confirmação auditada no servidor…";
