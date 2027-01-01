@@ -915,10 +915,15 @@ async function showCloudConflictPanel(){
         throw Error("Não foi possível preservar o rascunho original.");
        const accepted=JSON.parse(JSON.stringify(latest.payload.state));
        if(latest.payload.security)setSecurityState(latest.payload.security,{sync:false});
-       S=accepted;localStorage.setItem(STORE,JSON.stringify(S));
+       S=accepted;
+       // Normalize the adopted server state before capturing the in-memory baseline.
+       // Otherwise harmless schema defaults make S differ from cloudBaseSnapshot and
+       // keep audited episode actions blocked immediately after server acceptance.
+       normalize();
+       localStorage.setItem(STORE,JSON.stringify(S));
        SIASH_CLOUD.revision=latest.revision;cloudSetBase(S);
        SIASH_CLOUD.conflict=false;SIASH_CLOUD.lastSync=latest.updated_at||new Date().toISOString();
-       normalize();renderAll();panel.hidden=true;updateCloudBadge("Versão do servidor aceita · rascunho preservado");
+       renderAll();panel.hidden=true;updateCloudBadge("Versão do servidor aceita · rascunho preservado");
       }catch(error){
        if(msg)msg.textContent="Aceitação bloqueada · "+error.message+" O rascunho permanece preservado.";
        SIASH_CLOUD.conflict=true;
