@@ -218,6 +218,45 @@ async function clearCloudDraft(expected,confirmedState,{submittedState=confirmed
   return true;
  });
 }
+async function retireUserCloudDrafts(user,confirmedState){
+ if(!user||user!==SESSION.user||!confirmedState||typeof confirmedState!=="object")return false;
+ const session=SESSION;
+ return cloudPendingLocked(()=>{
+  if(session!==SESSION||user!==SESSION.user)return false;
+  const entries=cloudDraftEntries();
+  if(entries.some(entry=>entry.draft.user!==user))throw Error("Há rascunho de outro usuário; preservação bloqueada.");
+  const parkedKey=SIASH_PENDING_KEY+":parked:"+encodeURIComponent(user);
+  const parkedRaw=localStorage.getItem(parkedKey);
+  if(parkedRaw!==null){
+   const parked=JSON.parse(parkedRaw);
+   if(parked?.user!==user||!parked?.state)throw Error("Cópia estacionada com autoria inválida.");
+  }
+  const archive=(raw)=>{
+   const key=SIASH_PENDING_KEY+":retained:"+cloudDraftHash(user)+":"+cloudDraftHash(raw);
+   const previous=localStorage.getItem(key);
+   if(previous!==null&&previous!==raw)throw Error("Colisão na preservação do rascunho.");
+   if(previous===null)localStorage.setItem(key,raw);
+   if(localStorage.getItem(key)!==raw)throw Error("Cópia de auditoria não confirmada.");
+  };
+  for(const entry of entries){
+   if(entry.draft.user!==user)continue;
+   if(localStorage.getItem(entry.key)!==entry.raw)throw Error("O rascunho mudou em outra aba; consulte novamente.");
+   archive(entry.raw);
+   localStorage.removeItem(entry.key);
+   if(localStorage.getItem(entry.key)!==null)throw Error("Não foi possível retirar o rascunho ativo.");
+   localStorage.removeItem(entry.key+":status");
+  }
+  if(parkedRaw!==null){
+   archive(parkedRaw);
+   if(localStorage.getItem(parkedKey)!==parkedRaw)throw Error("A cópia estacionada mudou durante a conferência.");
+   localStorage.removeItem(parkedKey);
+   if(localStorage.getItem(parkedKey)!==null)throw Error("Não foi possível retirar a cópia estacionada.");
+  }
+  if(cloudDraftSelection?.session===session)cloudDraftSelection=null;
+  if(cloudDraftEntries().some(entry=>entry.draft.user===user))throw Error("Ainda existe rascunho ativo após a preservação.");
+  return true;
+ });
+}
 // PR #102: deterministic local LGPD gate; same patterns and CPF checksum as docs-governance-integrity.cjs.
 function localCpfValid(value){const d=String(value).replace(/\D/g,"");if(d.length!==11||/^(\d)\1+$/.test(d))return false;for(let t=9;t<11;t++){let sum=0;for(let i=0;i<t;i++)sum+=Number(d[i])*(t+1-i);let check=(sum*10)%11;if(check===10)check=0;if(check!==Number(d[t]))return false}return true}
 function localPrivacyFindings(text){
@@ -913,6 +952,8 @@ async function showCloudConflictPanel(){
         throw Error("O destino recebeu identidade técnica desde a consulta. Consulte novamente antes de aceitar.");
        if(!await clearCloudDraft(pending,latest.payload.state,{submittedState:pending.state,preserveOriginal:true}))
         throw Error("Não foi possível preservar o rascunho original.");
+       if(!await retireUserCloudDrafts(SESSION.user,latest.payload.state))
+        throw Error("Não foi possível retirar todas as cópias antigas da fila ativa. As cópias permanecem preservadas.");
        const accepted=JSON.parse(JSON.stringify(latest.payload.state));
        if(latest.payload.security)setSecurityState(latest.payload.security,{sync:false});
        S=accepted;
