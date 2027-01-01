@@ -243,19 +243,7 @@
 
     
     </details>
-    <article class="panel" id="diet-identity-rename-panel">
-      <div class="panel-head"><h3>Atualizar nome do bebê</h3><span>mesma internação · auditoria</span></div>
-      <p class="muted">Use quando a criança estiver internada provisoriamente pelo nome da mãe e a família apresentar o registro. A atualização mantém o mesmo episódio de internação; não registra alta nem nova admissão. Confirme o vínculo com o bebê e o leito antes de salvar.</p>
-      <div class="form-grid three">
-        <label>Leito / episódio confirmado<select id="diet-identity-bed"><option value="">Selecione</option></select></label>
-        <label>Identificação atual<input id="diet-identity-current" maxlength="120" readonly></label>
-        <label>Nome definitivo do bebê<input id="diet-identity-new" maxlength="120" placeholder="Nome conforme registro apresentado"></label>
-        <label class="span2">Justificativa<input id="diet-identity-reason" maxlength="1000" placeholder="Ex.: registro civil apresentado e conferido pela equipe"></label>
-        <button type="button" class="secondary" id="diet-identity-rename">Atualizar identificação mantendo a internação</button>
-      </div>
-      <p id="diet-identity-status" class="muted" role="status" aria-live="polite">Nenhuma alteração executada.</p>
-      <div id="diet-identity-history" class="compact-list" aria-live="polite">Histórico de alterações será consultado após autenticação.</div>
-    </article>
+cle>
 
     <div class="diet-review">
       <label class="diet-author-label" for="diet-author">Responsável pela elaboração <input id="diet-author" type="text" maxlength="120"></label>
@@ -273,6 +261,18 @@
   <div class="hero"><div><h3>Gestão de Leitos Neonatais</h3><p>10 leitos físicos da Neonatal. O perfil assistencial de cada RN pode ser Intensivo ou Intermediário sem mudança física de leito. Os quartos 09 e 10 são privativos. Para registrar ou encerrar o isolamento, use o botão no leito ocupado, de 01 a 10.</p></div></div>
   <article class="panel"><div class="panel-head"><h3>Integridade e conciliação de leitos</h3><span id="bed-sync-status" aria-live="polite">Rascunho local</span></div><div id="bed-reconciliation-alert" class="info-box" role="status" aria-live="polite">Conferência informativa, sem ajuste automático de censo ou indicadores.</div></article>
   <article class="panel"><div class="panel-head"><h3>Mapa de leitos</h3><span>situação atual</span></div><div id="bed-grid" class="bed-grid"></div></article>
+  <article class="panel" id="diet-identity-rename-panel">
+    <div class="panel-head"><h3>Alterar nome do RN para o registrado</h3><span>mantém a mesma internação</span></div>
+    <p class="muted">Use quando o RN foi internado provisoriamente pelo nome da mãe e a família apresentar o registro civil.</p>
+    <div class="form-grid three">
+      <label>Leito ocupado<select id="diet-identity-bed"><option value="">Selecione</option></select></label>
+      <label>Nome atual<input id="diet-identity-current" maxlength="120" readonly></label>
+      <label>Nome conforme registro civil<input id="diet-identity-new" maxlength="120" placeholder="Nome completo registrado"></label>
+      <label class="span2">Justificativa da conferência<input id="diet-identity-reason" maxlength="1000" placeholder="Ex.: registro civil apresentado e conferido"></label>
+      <button type="button" class="primary" id="diet-identity-rename">Alterar nome do RN para o registrado</button>
+    </div>
+    <p id="diet-identity-status" class="muted" role="status" aria-live="polite">Selecione a internação para atualizar a identificação.</p>
+  </article>
   <div class="grid-2">
     <article class="panel"><div class="panel-head"><h3>Atualizar ocupação</h3><span>cadastro operacional</span></div>
       <form id="bed-form" class="form-grid one">
