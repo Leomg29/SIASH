@@ -858,6 +858,23 @@ async function showCloudConflictPanel(){
        remoteState.beds?.find(b=>Number(b.n)===6)?.episodeId===expectedEpisodeId&&
        remoteState.beds?.find(b=>Number(b.n)===5)?.status!=="Ocupado")
      :null;
+    if(!verifiedMove&&msg){
+     const destination=remoteState.beds?.find(b=>Number(b.n)===6);
+     const origin=remoteState.beds?.find(b=>Number(b.n)===5);
+     const moveExists=serverMoves.some(move=>Number(move.origin)===5&&Number(move.target)===6);
+     const reason=!baseOriginBed?.episodeId
+      ?"A revisão-base não contém identidade técnica da internação no leito de origem. O nome do RN e a movimentação física, isoladamente, não autorizam a conciliação automática."
+      :baseOriginBed.status!=="Ocupado"||baseOriginBed.rn!==localProfile?.rn
+       ?"A identidade da internação na revisão-base não corresponde ao registro local de alteração de perfil."
+       :!moveExists
+        ?"Não foi localizado no histórico do servidor o evento auditável de remanejamento do leito 5 para o leito 6."
+        :origin?.status==="Ocupado"||destination?.status!=="Ocupado"
+         ?"A ocupação atual dos leitos 5 e 6 não corresponde ao remanejamento confirmado."
+         :destination?.episodeId!==baseOriginBed.episodeId
+          ?"A identidade técnica no leito 6 não corresponde à identidade existente na revisão-base."
+          :"Os dados disponíveis não satisfazem todos os critérios de segurança para aceitar a versão do servidor.";
+     msg.textContent="Conciliação automática indisponível · "+reason+" O rascunho original permanece preservado. A confirmação manual auditada deverá ser feita após a revisão segura da continuidade da internação.";
+    }
     if(verifiedMove&&resolutions){
      const accept=document.createElement("button");
      accept.type="button";accept.className="primary";
