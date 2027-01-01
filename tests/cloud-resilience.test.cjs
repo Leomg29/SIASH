@@ -465,3 +465,32 @@ test('retrocompatibilidade: PICC legado concorrente exige revisao manual sem per
  assert.equal(result.conflicts[0].path,'picc');
  assert.equal(result.state.picc[0].external,'2 cm');
 });
+
+test('aceitação do servidor retira todas as cópias antigas da fila ativa e preserva auditoria',async()=>{
+ const h=harness({responses:[{status:200,body:{exists:true,revision:100,payload:{state:{beds:[{n:6,status:'Ocupado',rn:'RN-SERVIDOR'}]}}}}]});
+ const seeded=h.eval(`(()=>{
+  const make=(state,updatedAt)=>{
+   const draft={user:SESSION.user,reason:'pending',revision:89,baseRevision:89,baseState:{beds:[]},state,updatedAt};
+   const key=cloudDraftKey(draft),raw=JSON.stringify(draft);localStorage.setItem(key,raw);
+   return {key,raw,draft};
+  };
+  const first=make({beds:[{n:5,status:'Ocupado',rn:'RN-LOCAL'}]},'2027-01-01T10:00:00.000Z');
+  const second=make({beds:[{n:4,status:'Ocupado',rn:'RN-OUTRO-RASCUNHO'}]},'2027-01-01T09:00:00.000Z');
+  localStorage.setItem(SIASH_PENDING_KEY+':parked:'+encodeURIComponent(SESSION.user),first.raw);
+  cloudDraftSelection={session:SESSION,key:first.key};
+  return {first,second};
+ })()`);
+ const cleared=await h.eval('clearCloudDraft('+JSON.stringify(seeded.first.draft)+',{beds:[{n:6,status:"Ocupado",rn:"RN-SERVIDOR"}]},{submittedState:'+JSON.stringify(seeded.first.draft.state)+',preserveOriginal:true})');
+ assert.equal(cleared,true);
+ assert.equal(await h.eval('retireUserCloudDrafts(SESSION.user,{beds:[{n:6,status:"Ocupado",rn:"RN-SERVIDOR"}]})'),true);
+ assert.equal(h.eval('cloudPending()'),null,'nenhuma cópia antiga pode voltar à fila ativa');
+ assert.equal(h.eval('restoreParkedCloudDraft()'),true,'a rotina de login não deve restaurar a cópia estacionada');
+ assert.equal(h.eval('cloudPending()'),null);
+ const retained=[...h.data.keys()].filter(key=>key.startsWith('siash_cloud_pending_v1:retained:'));
+ assert.equal(retained.length,2,'as duas versões distintas permanecem preservadas');
+ assert.equal([...h.data.keys()].some(key=>key.startsWith('siash_cloud_pending_v1:draft:')),false);
+ assert.equal(h.data.has('siash_cloud_pending_v1:parked:'+encodeURIComponent('enfermeiro-teste')),false);
+ await h.eval('cloudLoadAfterLogin()');
+ assert.equal(h.eval('S.beds[0].rn'),'RN-SERVIDOR','após recarregar, o estado central deve ser carregado');
+ assert.equal(h.eval('cloudPending()'),null);
+});
