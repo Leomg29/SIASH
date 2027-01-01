@@ -840,7 +840,7 @@ async function showCloudConflictPanel(){
     const serverMoves=(remoteState.bedMoves||[]).slice(base?.bedMoves?.length||0);
     const staleProfileAgainstMove=changed.includes("profileHistory")&&remoteRevision!==pending?.baseRevision&&serverMoves.length>0;
     if(msg)msg.textContent=staleProfileAgainstMove
-     ?"Conflito clínico entre revisões: a alteração local de perfil foi feita sobre a revisão "+pending.baseRevision+", mas o servidor avançou para a revisão "+remoteRevision+" e registrou remanejamento físico. A alteração local ficou obsoleta e não será reaplicada ao leito de origem. Mantenha a versão confirmada pelo servidor e confira a continuidade do episódio no leito de destino com a coordenação. O rascunho original permanece preservado."
+     ?"Conflito clínico entre revisões: a alteração local de perfil foi feita sobre a revisão "+pending.baseRevision+", mas o servidor avançou para a revisão "+remoteRevision+" e registrou remanejamento físico. A alteração local ficou obsoleta e não será reaplicada ao leito de origem. Mantenha a versão confirmada pelo servidor e confira a continuidade da internação e do episódio no leito de destino com a coordenação. O rascunho original permanece preservado."
      :"Conciliação bloqueada. Não foi possível comprovar a continuidade da internação na revisão atual. Confira com a coordenação. O rascunho original permanece preservado.";
     return;
    }
